@@ -1,0 +1,6429 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  Award,
+  BarChart3,
+  Bell,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardList,
+  Copy,
+  CreditCard,
+  Download,
+  Edit3,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  FileText,
+  Flame,
+  Image as ImageIcon,
+  KeyRound,
+  Landmark,
+  LocateFixed,
+  MapPin,
+  MessageCircle,
+  PauseCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Store,
+  Tag,
+  Trash2,
+  TrendingUp,
+  Truck,
+  Upload,
+  UserCheck,
+  Users,
+  UserX,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  CISNEROS_CENTER_COORDS,
+  MACRO_SECTORS,
+  PAYMENT_METHOD_LABELS,
+  TRANSPORT_MODES,
+  buildEscrowDailyBaseline,
+  formatContactDisplay,
+  formatCop,
+  getBusinessCoordinates,
+  isBusinessPendingKyb,
+  isCourierPendingStatus,
+  toLocalDateIso,
+  DEFAULT_AUDIT_SETTINGS_CONFIG,
+  type AdminAuditCategory,
+  type AdminAuditLog,
+  type AuditSettingsConfig,
+  type BusinessAttractionMetric,
+  type BusinessPlan,
+  type BusinessPublicStatus,
+  type BusinessRating,
+  type BusinessRecord,
+  type BuyerRecord,
+  type CatalogItem,
+  type CourierRecord,
+  type CourierTransaction,
+  type CourierTrustLevel,
+  type DailyTagRecord,
+  type DirectoryTag,
+  type EscrowDailyEntry,
+  type MacroSector,
+  type OrderRecord,
+  type OwnerRecord,
+  type TransportModeId,
+  type WalletTransaction,
+} from '../data/directory';
+import { AtenntoLogo } from './AtenntoLogo';
+import {
+  AUDIT_CATEGORY_META,
+  AUDIT_FILTER_CATEGORIES,
+  AuditLogsPanel,
+  exportAuditLogsToCsv,
+} from './AuditLogsPanel';
+import { AuditConfigSection } from './AuditConfigSection';
+import { ResilientImage } from './ResilientImage';
+import { CocoRubberStamp, getBusinessAttentionStats } from './CocoStamp';
+import { getOrderBreakdown } from '../utils/dispatchRouting';
+import { BusinessLocationCalibrator } from './BusinessLocationCalibrator';
+import { ControlTowerLiveMap } from './ControlTowerLiveMap';
+import { CourierGpsHistoryPanel } from './CourierGpsHistoryPanel';
+import { CourierSecurityAuditPanel } from './CourierSecurityAuditPanel';
+import { MerchantKybAuditPanel } from './MerchantKybAuditPanel';
+import { CheckoutLocationMap } from './LeafletMapViews';
+import { PlatformGrowthSummary } from './PlatformGrowthSummary';
+import {
+  DailyTagsPanel,
+  type CreateDailyTagPayload,
+} from './DailyTagsPanel';
+import {
+  exportAllCredentialsCsv,
+  exportAllCredentialsPdf,
+} from '../utils/credentialsDocumentExport';
+import { WompiGatewayAdminTab } from './WompiGatewayAdminTab';
+import { ControlTowerSecurityTab } from './ControlTowerSecurityTab';
+import { ExcelDatabaseModal } from './ExcelDatabaseModal';
+import { PushNotificationsControlPanel } from './PushNotificationsControlPanel';
+import type { ExcelImportMode } from '../utils/excelDatabaseSync';
+import type {
+  GlobalBroadcastAudience,
+  GlobalBroadcastCategory,
+  GlobalBroadcastRecord,
+  NotificationPermissionState,
+  UserPushSubscriptionRecord,
+} from '../utils/webNotifications';
+import type {
+  WompiGatewayConfig,
+  WompiTransactionRecord,
+} from '../utils/wompiGateway';
+import type {
+  AdminAuthState,
+  AdminProfileRecord,
+  AdminProfileRole,
+} from '../utils/adminSecurity';
+
+type SuperadminTab =
+  | 'metricas'
+  | 'comercios'
+  | 'auditoria_comercios'
+  | 'mandaderos'
+  | 'seguridad_mandaderos'
+  | 'finanzas'
+  | 'pasarela_wompi'
+  | 'reputacion'
+  | 'auditoria'
+  | 'mapa_gps'
+  | 'etiquetas'
+  | 'notificaciones_push'
+  | 'seguridad_torre';
+
+interface SuperadminDashboardProps {
+  adminName: string;
+  adminEmail: string;
+  businesses: BusinessRecord[];
+  owners: OwnerRecord[];
+  couriers: CourierRecord[];
+  buyers: BuyerRecord[];
+  orders: OrderRecord[];
+  carrielItemsCount: number;
+  businessMetrics: Record<string, BusinessAttractionMetric>;
+  sectorSearches: Record<MacroSector, number>;
+  walletTransactions: WalletTransaction[];
+  courierTransactions: CourierTransaction[];
+  ratings: BusinessRating[];
+  auditLogs: AdminAuditLog[];
+  auditSettings?: AuditSettingsConfig;
+  onSaveAuditSettings?: (next: AuditSettingsConfig) => void;
+  onForceBusinessPlan: (businessId: string, plan: BusinessPlan) => void;
+  onBulkForceBusinessPlan?: (
+    businessIds: string[],
+    plan: BusinessPlan,
+  ) => void;
+  onSetBusinessPublicStatus: (
+    businessId: string,
+    status: BusinessPublicStatus,
+  ) => void;
+  onBulkSetBusinessPublicStatus?: (
+    businessIds: string[],
+    status: BusinessPublicStatus,
+  ) => void;
+  onApproveBusinessFormal?: (businessId: string, note?: string) => void;
+  onApproveBusinessTraditional?: (businessId: string, note?: string) => void;
+  onRejectBusinessKyb?: (businessId: string, reason: string) => void;
+  onSuspendBusinessKyb?: (businessId: string, reason?: string) => void;
+  onValidateAndPublishPendingBusiness?: (businessId: string) => void;
+  onDiscardPendingBusiness?: (businessId: string) => void;
+  onAdminUpdateBusiness: (updated: BusinessRecord) => void;
+  onAdminUpdateOwner?: (updatedOwner: OwnerRecord) => void;
+  onAdminAssignIndividualOwner?: (
+    businessId: string,
+    newOwner: OwnerRecord,
+  ) => void;
+  onAdminGenerateLaunchOwners?: (businessIds?: string[]) => number;
+  onAdminUpdateCourierCredentials?: (
+    courierId: string,
+    patch: { email: string; telefono: string; password: string },
+  ) => void;
+  onAdminUpdateBuyerCredentials?: (
+    buyerId: string,
+    patch: { email?: string; whatsapp: string; password: string },
+  ) => void;
+  onApproveCourier: (courierId: string, note?: string) => void;
+  onRejectCourier?: (courierId: string, note?: string) => void;
+  onSuspendCourier?: (courierId: string, note?: string) => void;
+  onSetCourierTrustLevel?: (courierId: string, level: CourierTrustLevel) => void;
+  onBulkApproveCouriers?: (courierIds: string[]) => void;
+  onVerifyCourierDocsAndBank: (courierId: string) => void;
+  onBulkVerifyCourierDocsAndBank?: (courierIds: string[]) => void;
+  onToggleCourierNetworkStatus: (courierId: string, active: boolean) => void;
+  onBulkToggleCourierNetworkStatus?: (
+    courierIds: string[],
+    active: boolean,
+  ) => void;
+  onUpdateCourierTransport?: (
+    courierId: string,
+    transportMode: TransportModeId,
+  ) => void;
+  onUpdateCourierGps?: (
+    courierId: string,
+    coords: { lat: number; lng: number; accuracy?: number },
+  ) => void;
+  onAdminCancelAndRefundOrder: (orderId: string) => void;
+  onAdminForceReleaseEscrow: (orderId: string) => void;
+  onToggleRatingAudit: (ratingId: string) => void;
+  onInspectOrderTracker: (orderId: string) => void;
+  dailyTags: DailyTagRecord[];
+  onCreateDailyTag: (payload: CreateDailyTagPayload) => {
+    ok: boolean;
+    error?: string;
+  };
+  onToggleDailyTagActive: (tagId: string) => void;
+  onRenewDailyTagForToday: (tagId: string) => void;
+  onDeleteDailyTag: (tagId: string) => void;
+  onAssignTagToBusinesses: (tag: DirectoryTag, businessIds: string[]) => void;
+  onLogCredentialsExport?: (
+    format: 'PDF' | 'CSV',
+    totalAccounts: number,
+    filename: string,
+  ) => void;
+  onPreviewBusiness: (businessId: string) => void;
+  onResetOperationalHistory?: () => void;
+  onExportMasterBackup?: () => void;
+  onImportMasterBackup?: (rawJson: string) => { ok: boolean; message: string };
+  onImportBusinessesFromExcel?: (payload: {
+    nextBusinesses: BusinessRecord[];
+    mode: ExcelImportMode;
+    fileName: string;
+    nuevos: number;
+    actualizados: number;
+    sinCambios: number;
+  }) => { ok: boolean; message: string };
+  wompiConfig?: WompiGatewayConfig;
+  wompiTransactions?: WompiTransactionRecord[];
+  onSaveWompiConfig?: (next: WompiGatewayConfig) => void;
+  adminAuth?: AdminAuthState;
+  onUpdateCurrentAdminPassword?: (payload: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<{ ok: boolean; error?: string; message?: string }>;
+  onCreateAdminProfile?: (payload: {
+    nombre: string;
+    email: string;
+    telefono?: string;
+    cargo: AdminProfileRole;
+    password: string;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    profile?: AdminProfileRecord;
+  }>;
+  onToggleAdminProfileActive?: (profileId: string, active: boolean) => void;
+  onResetAdminProfilePassword?: (
+    profileId: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteAdminProfile?: (profileId: string) => void;
+  pushRegistry?: Record<string, UserPushSubscriptionRecord>;
+  notificationPermission?: NotificationPermissionState;
+  globalBroadcasts?: GlobalBroadcastRecord[];
+  onSendGlobalBroadcast?: (payload: {
+    category: GlobalBroadcastCategory;
+    audience: GlobalBroadcastAudience;
+    title: string;
+    message: string;
+    pinnedBanner: boolean;
+  }) => { ok: boolean; error?: string; record?: GlobalBroadcastRecord };
+  onUnpinGlobalBroadcast?: (broadcastId: string) => void;
+  onBackToPublic: () => void;
+  onLogout: () => void;
+}
+
+const PLAN_LABELS: Record<BusinessPlan, string> = {
+  vecino: 'Vecino',
+  parcero: 'Parcero',
+  socio: 'Socio',
+  padrino: 'Padrino',
+};
+
+const PUBLIC_STATUS_BADGE: Record<
+  BusinessPublicStatus,
+  { label: string; classes: string }
+> = {
+  activo: {
+    label: 'Activo en directorio',
+    classes: 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25',
+  },
+  pendiente_aprobacion: {
+    label: 'Pendiente de aprobación',
+    classes: 'bg-amber-100 text-amber-950 border-amber-400',
+  },
+  suspendido: {
+    label: 'Suspendido',
+    classes: 'bg-amber-50 text-amber-800 border-amber-300',
+  },
+  oculto: {
+    label: 'Oculto del directorio',
+    classes: 'bg-rose-50 text-[#6B1724] border-[#6B1724]/30',
+  },
+};
+
+function readFileAsDataUrl(
+  file: File,
+  onSuccess: (dataUrl: string) => void,
+): void {
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      onSuccess(reader.result);
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+function generateReadablePassword(prefix = 'Cisneros'): string {
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}#${num}`;
+}
+
+function buildUniqueBusinessEmail(
+  nombre: string,
+  existingOwners: OwnerRecord[],
+): string {
+  const slug =
+    nombre
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '.')
+      .replace(/^\.|\.$/g, '')
+      .slice(0, 26) || 'comercio';
+  const used = new Set(existingOwners.map((o) => o.email.toLowerCase()));
+  let candidate = `${slug}@atennto.co`;
+  let idx = 2;
+  while (used.has(candidate)) {
+    candidate = `${slug}.${idx}@atennto.co`;
+    idx += 1;
+  }
+  return candidate;
+}
+
+function buildWhatsAppRecoveryHref(
+  rawPhone: string,
+  message: string,
+): string | null {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (digits.length < 7) return null;
+  const intl = digits.startsWith('57') ? digits : `57${digits}`;
+  return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+}
+
+export function SuperadminDashboard({
+  adminName,
+  adminEmail,
+  businesses,
+  owners,
+  couriers,
+  buyers,
+  orders,
+  carrielItemsCount,
+  businessMetrics,
+  sectorSearches,
+  walletTransactions,
+  courierTransactions,
+  ratings,
+  auditLogs,
+  auditSettings,
+  onSaveAuditSettings,
+  onForceBusinessPlan,
+  onBulkForceBusinessPlan,
+  onSetBusinessPublicStatus,
+  onBulkSetBusinessPublicStatus,
+  onApproveBusinessFormal,
+  onApproveBusinessTraditional,
+  onRejectBusinessKyb,
+  onSuspendBusinessKyb,
+  onValidateAndPublishPendingBusiness,
+  onDiscardPendingBusiness,
+  onAdminUpdateBusiness,
+  onAdminUpdateOwner,
+  onAdminAssignIndividualOwner,
+  onAdminGenerateLaunchOwners,
+  onAdminUpdateCourierCredentials,
+  onAdminUpdateBuyerCredentials,
+  onApproveCourier,
+  onRejectCourier,
+  onSuspendCourier,
+  onSetCourierTrustLevel,
+  onBulkApproveCouriers,
+  onVerifyCourierDocsAndBank,
+  onBulkVerifyCourierDocsAndBank,
+  onToggleCourierNetworkStatus,
+  onBulkToggleCourierNetworkStatus,
+  onUpdateCourierTransport,
+  onUpdateCourierGps,
+  onAdminCancelAndRefundOrder,
+  onAdminForceReleaseEscrow,
+  onToggleRatingAudit,
+  onInspectOrderTracker,
+  dailyTags,
+  onCreateDailyTag,
+  onToggleDailyTagActive,
+  onRenewDailyTagForToday,
+  onDeleteDailyTag,
+  onAssignTagToBusinesses,
+  onLogCredentialsExport,
+  onPreviewBusiness,
+  onResetOperationalHistory,
+  onExportMasterBackup,
+  onImportMasterBackup,
+  onImportBusinessesFromExcel,
+  wompiConfig,
+  wompiTransactions,
+  onSaveWompiConfig,
+  adminAuth,
+  onUpdateCurrentAdminPassword,
+  onCreateAdminProfile,
+  onToggleAdminProfileActive,
+  onResetAdminProfilePassword,
+  onDeleteAdminProfile,
+  pushRegistry = {},
+  notificationPermission = 'default',
+  globalBroadcasts = [],
+  onSendGlobalBroadcast,
+  onUnpinGlobalBroadcast,
+  onBackToPublic,
+  onLogout,
+}: SuperadminDashboardProps) {
+  const [activeTab, setActiveTab] = useState<SuperadminTab>('metricas');
+  const [credentialsMenuOpen, setCredentialsMenuOpen] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const credentialsMenuRef = useRef<HTMLDivElement | null>(null);
+  const jsonBackupInputRef = useRef<HTMLInputElement | null>(null);
+  const [calibratingBusinessId, setCalibratingBusinessId] = useState<
+    string | null
+  >(null);
+  const [historyCourierId, setHistoryCourierId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [overviewAuditCategory, setOverviewAuditCategory] = useState<
+    'todos' | AdminAuditCategory
+  >('todos');
+
+  // A. Ranking sort
+  const [rankingSort, setRankingSort] = useState<
+    'visits' | 'whatsapp' | 'conversion'
+  >('visits');
+
+  // B. Filtros y selección en lote de Comercios
+  const [bizSearch, setBizSearch] = useState('');
+  const [bizPlanFilter, setBizPlanFilter] = useState<'todos' | BusinessPlan>(
+    'todos',
+  );
+  const [bizStatusFilter, setBizStatusFilter] = useState<
+    'todos' | BusinessPublicStatus
+  >('todos');
+  const [bizLimit, setBizLimit] = useState(25);
+  const [selectedBusinessIds, setSelectedBusinessIds] = useState<string[]>([]);
+  const [bulkBizPlan, setBulkBizPlan] = useState<BusinessPlan>('parcero');
+  const selectAllBizRef = useRef<HTMLInputElement | null>(null);
+
+  // C. Selección en lote de Mandaderos, buscador de Compradores y gestión de contraseñas
+  const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
+  const selectAllCouriersRef = useRef<HTMLInputElement | null>(null);
+  const [buyerSearch, setBuyerSearch] = useState('');
+  const [expandedBuyerId, setExpandedBuyerId] = useState<string | null>(null);
+  const [ownerSearch, setOwnerSearch] = useState('');
+  const [ownerLimit, setOwnerLimit] = useState(20);
+  const [revealedPasswords, setRevealedPasswords] = useState<
+    Record<string, boolean>
+  >({});
+  const [openCredentialPanels, setOpenCredentialPanels] = useState<
+    Record<string, boolean>
+  >({});
+  const [courierDrafts, setCourierDrafts] = useState<
+    Record<string, { email: string; telefono: string; password: string }>
+  >({});
+  const [buyerDrafts, setBuyerDrafts] = useState<
+    Record<string, { email: string; whatsapp: string; password: string }>
+  >({});
+  const [ownerDrafts, setOwnerDrafts] = useState<
+    Record<
+      string,
+      { nombre: string; email: string; telefono: string; password: string }
+    >
+  >({});
+
+  // Modal "Editar Todo como Superadmin" + Credenciales del Comercio
+  const [editingBiz, setEditingBiz] = useState<BusinessRecord | null>(null);
+  const [editOwnerNombre, setEditOwnerNombre] = useState('');
+  const [editOwnerEmail, setEditOwnerEmail] = useState('');
+  const [editOwnerTelefono, setEditOwnerTelefono] = useState('');
+  const [editOwnerPassword, setEditOwnerPassword] = useState('');
+  const [showModalOwnerPassword, setShowModalOwnerPassword] = useState(true);
+  const [modalCredNotice, setModalCredNotice] = useState<string | null>(null);
+  const [editNombre, setEditNombre] = useState('');
+  const [editSector, setEditSector] = useState<MacroSector>('Gastronomía');
+  const [editCategoria, setEditCategoria] = useState('');
+  const [editPlan, setEditPlan] = useState<BusinessPlan>('vecino');
+  const [editTelefono, setEditTelefono] = useState('');
+  const [editDireccion, setEditDireccion] = useState('');
+  const [editHorario, setEditHorario] = useState('');
+  const [editFoto, setEditFoto] = useState('');
+  const [editLogo, setEditLogo] = useState('');
+  const [editCatalog, setEditCatalog] = useState<CatalogItem[]>([]);
+  const [editDescripcion, setEditDescripcion] = useState('');
+  const [editAdHeadline, setEditAdHeadline] = useState('');
+  const [editMapsUrl, setEditMapsUrl] = useState('');
+  const [editMapsQuery, setEditMapsQuery] = useState('');
+  const [editLat, setEditLat] = useState('');
+  const [editLng, setEditLng] = useState('');
+  const [editInstagram, setEditInstagram] = useState('');
+  const [editFacebook, setEditFacebook] = useState('');
+  const [editTiktok, setEditTiktok] = useState('');
+  const [editWeb, setEditWeb] = useState('');
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdPrice, setNewProdPrice] = useState('');
+  const [newProdDesc, setNewProdDesc] = useState('');
+  const [newProdPhoto, setNewProdPhoto] = useState('');
+
+  // D. Filtro Finanzas / Escrow y Analítica Avanzada con rango de fechas
+  const [orderFilter, setOrderFilter] = useState<
+    'todos' | 'retenido' | 'liberado' | 'reembolsado'
+  >('todos');
+  const todayDateIso = useMemo(() => toLocalDateIso(Date.now()), []);
+  const defaultFinStartIso = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 13);
+    return toLocalDateIso(d.getTime());
+  }, []);
+  const [finRangePreset, setFinRangePreset] = useState<
+    '7d' | '14d' | '30d' | 'custom'
+  >('14d');
+  const [finStartDate, setFinStartDate] = useState<string>(defaultFinStartIso);
+  const [finEndDate, setFinEndDate] = useState<string>(todayDateIso);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // E. Filtro Reputación COCO
+  const [ratingFilter, setRatingFilter] = useState<
+    'todos' | 'activos' | 'anulados'
+  >('todos');
+  const [ratingSearch, setRatingSearch] = useState('');
+
+  const notify = (msg: string) => {
+    setActionNotice(msg);
+  };
+
+  const copyToClipboard = async (text: string, successMessage: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      notify(successMessage);
+    } catch {
+      notify(successMessage);
+    }
+  };
+
+  const toggleRevealPassword = (key: string) => {
+    setRevealedPasswords((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const ownerMap = useMemo(() => {
+    const map = new Map<string, OwnerRecord>();
+    owners.forEach((o) => map.set(o.id, o));
+    return map;
+  }, [owners]);
+
+  const ownerBusinessesMap = useMemo(() => {
+    const map = new Map<string, BusinessRecord[]>();
+    businesses.forEach((b) => {
+      const list = map.get(b.ownerId) ?? [];
+      list.push(b);
+      map.set(b.ownerId, list);
+    });
+    return map;
+  }, [businesses]);
+
+  const sharedBusinessesCount = useMemo(() => {
+    return businesses.filter((b) => {
+      const count = ownerBusinessesMap.get(b.ownerId)?.length ?? 0;
+      return (
+        b.ownerId === 'owner-julian' ||
+        b.ownerId === 'owner-andres' ||
+        count > 1
+      );
+    }).length;
+  }, [businesses, ownerBusinessesMap]);
+
+  // Estadísticas globales en tiempo real
+  const activeBusinessesCount = useMemo(
+    () =>
+      businesses.filter((b) => (b.publicStatus ?? 'activo') === 'activo')
+        .length,
+    [businesses],
+  );
+
+  const pendingApprovalBusinesses = useMemo(
+    () =>
+      businesses.filter(
+        (b) =>
+          b.publicStatus === 'pendiente_aprobacion' || isBusinessPendingKyb(b),
+      ),
+    [businesses],
+  );
+
+  const financialSummary = useMemo(() => {
+    let totalCommercialVolume = 0;
+    let totalProductsVolume = 0;
+    let totalFreightVolume = 0;
+    let totalConnectionFees = 0;
+    let settledVolume = 0;
+    let settledCount = 0;
+    let inProgressVolume = 0;
+    let activeOrdersCount = 0;
+    let cancelledVolume = 0;
+
+    orders.forEach((o) => {
+      const b = getOrderBreakdown(o);
+      if (o.cancelledByAdmin || o.escrowState === 'reembolsado') {
+        cancelledVolume += b.totalDoorAmount;
+        return;
+      }
+      totalCommercialVolume += b.productsSubtotal + b.deliveryFee;
+      totalProductsVolume += b.productsSubtotal;
+      totalFreightVolume += b.deliveryFee;
+      totalConnectionFees += b.connectionFee;
+
+      if (o.status === 'Entregado' || o.paidOnDelivery || o.escrowState === 'liberado') {
+        settledVolume += b.totalDoorAmount;
+        settledCount += 1;
+      } else {
+        inProgressVolume += b.totalDoorAmount;
+        activeOrdersCount += 1;
+      }
+    });
+
+    return {
+      totalCommercialVolume,
+      totalProductsVolume,
+      totalFreightVolume,
+      totalConnectionFees,
+      totalHeldOrders: inProgressVolume,
+      totalAvailable: settledVolume,
+      settledCount,
+      totalRefunded: cancelledVolume,
+      activeOrdersCount,
+    };
+  }, [orders]);
+
+  const attractionSummary = useMemo(() => {
+    let totalVisits = 0;
+    let totalWhatsappClicks = 0;
+    const ordersByBiz = new Map<string, number>();
+
+    for (const o of orders) {
+      ordersByBiz.set(o.businessId, (ordersByBiz.get(o.businessId) ?? 0) + 1);
+    }
+
+    const rows = businesses.map((biz) => {
+      const m = businessMetrics[biz.id] ?? { visits: 0, whatsappClicks: 0 };
+      const bizOrders = ordersByBiz.get(biz.id) ?? 0;
+      totalVisits += m.visits;
+      totalWhatsappClicks += m.whatsappClicks;
+      const interactions = m.whatsappClicks + bizOrders;
+      const conversionPct =
+        m.visits > 0 ? Math.min(100, (interactions / m.visits) * 100) : 0;
+
+      return {
+        biz,
+        visits: m.visits,
+        whatsappClicks: m.whatsappClicks,
+        ordersCount: bizOrders,
+        conversionPct,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (rankingSort === 'whatsapp') {
+        return b.whatsappClicks - a.whatsappClicks;
+      }
+      if (rankingSort === 'conversion') {
+        return b.conversionPct - a.conversionPct;
+      }
+      return b.visits - a.visits;
+    });
+
+    const totalInteractions = totalWhatsappClicks + orders.length;
+    const overallConversionPct =
+      totalVisits > 0
+        ? Math.min(100, (totalInteractions / totalVisits) * 100)
+        : 0;
+    const whatsappRatePct =
+      totalVisits > 0
+        ? Math.min(100, (totalWhatsappClicks / totalVisits) * 100)
+        : 0;
+    const purchaseRatePct =
+      totalVisits > 0 ? Math.min(100, (orders.length / totalVisits) * 100) : 0;
+
+    // Mapa de calor por sector
+    const sectorsList: MacroSector[] = [
+      'Gastronomía',
+      'Comercio',
+      'Hospedaje',
+      'Turismo y Rieles',
+      'Servicios y Envíos',
+    ];
+    const sectorHeat = sectorsList.map((sector) => {
+      const searches = sectorSearches[sector] ?? 0;
+      const sectorBusinesses = businesses.filter((b) => b.sector === sector);
+      const sectorVisits = sectorBusinesses.reduce(
+        (acc, b) => acc + (businessMetrics[b.id]?.visits ?? 0),
+        0,
+      );
+      const sectorWa = sectorBusinesses.reduce(
+        (acc, b) => acc + (businessMetrics[b.id]?.whatsappClicks ?? 0),
+        0,
+      );
+      return {
+        sector,
+        searches,
+        visits: sectorVisits,
+        whatsappClicks: sectorWa,
+        businessCount: sectorBusinesses.length,
+        heatScore: searches + sectorVisits,
+      };
+    });
+    sectorHeat.sort((a, b) => b.heatScore - a.heatScore);
+    const maxHeat = Math.max(1, sectorHeat[0]?.heatScore ?? 1);
+
+    return {
+      totalVisits,
+      totalWhatsappClicks,
+      overallConversionPct,
+      whatsappRatePct,
+      purchaseRatePct,
+      topBusinesses: rows.slice(0, 12),
+      sectorHeat,
+      maxHeat,
+    };
+  }, [businesses, businessMetrics, orders, rankingSort, sectorSearches]);
+
+  // Comercios filtrados y visibles
+  const filteredBusinesses = useMemo(() => {
+    const q = bizSearch.trim().toLowerCase();
+    return businesses.filter((b) => {
+      const publicStatus: BusinessPublicStatus = b.publicStatus ?? 'activo';
+      if (bizPlanFilter !== 'todos' && b.plan !== bizPlanFilter) return false;
+      if (bizStatusFilter !== 'todos' && publicStatus !== bizStatusFilter)
+        return false;
+      if (!q) return true;
+      return `${b.nombre} ${b.sector} ${b.categoria || ''} ${b.direccion} ${b.telefono}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [businesses, bizSearch, bizPlanFilter, bizStatusFilter]);
+
+  const visibleBusinesses = filteredBusinesses.slice(0, bizLimit);
+
+  const selectedBizSet = useMemo(
+    () => new Set(selectedBusinessIds),
+    [selectedBusinessIds],
+  );
+  const allVisibleBizSelected =
+    visibleBusinesses.length > 0 &&
+    visibleBusinesses.every((b) => selectedBizSet.has(b.id));
+  const someVisibleBizSelected =
+    visibleBusinesses.some((b) => selectedBizSet.has(b.id)) &&
+    !allVisibleBizSelected;
+
+  useEffect(() => {
+    if (selectAllBizRef.current) {
+      selectAllBizRef.current.indeterminate = someVisibleBizSelected;
+    }
+  }, [someVisibleBizSelected]);
+
+  const toggleSelectBusiness = (id: string) => {
+    setSelectedBusinessIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllVisibleBusinesses = () => {
+    const visibleIds = visibleBusinesses.map((b) => b.id);
+    if (allVisibleBizSelected) {
+      setSelectedBusinessIds((prev) =>
+        prev.filter((id) => !visibleIds.includes(id)),
+      );
+    } else {
+      setSelectedBusinessIds((prev) => {
+        const next = new Set(prev);
+        visibleIds.forEach((id) => next.add(id));
+        return Array.from(next);
+      });
+    }
+  };
+
+  const applyBulkBusinessPlan = () => {
+    if (selectedBusinessIds.length === 0) return;
+    if (onBulkForceBusinessPlan) {
+      onBulkForceBusinessPlan(selectedBusinessIds, bulkBizPlan);
+    } else {
+      selectedBusinessIds.forEach((id) => onForceBusinessPlan(id, bulkBizPlan));
+    }
+    notify(
+      `Plan ${PLAN_LABELS[bulkBizPlan]} asignado en lote a ${selectedBusinessIds.length} comercio(s).`,
+    );
+    setSelectedBusinessIds([]);
+  };
+
+  const applyBulkBusinessStatus = (status: BusinessPublicStatus) => {
+    if (selectedBusinessIds.length === 0) return;
+    if (onBulkSetBusinessPublicStatus) {
+      onBulkSetBusinessPublicStatus(selectedBusinessIds, status);
+    } else {
+      selectedBusinessIds.forEach((id) =>
+        onSetBusinessPublicStatus(id, status),
+      );
+    }
+    const label =
+      status === 'activo'
+        ? 'activados en el directorio'
+        : status === 'suspendido'
+          ? 'suspendidos temporalmente'
+          : 'ocultados del directorio';
+    notify(`${selectedBusinessIds.length} comercio(s) ${label}.`);
+    setSelectedBusinessIds([]);
+  };
+
+  // Selección en lote Mandaderos
+  const selectedCourierSet = useMemo(
+    () => new Set(selectedCourierIds),
+    [selectedCourierIds],
+  );
+  const allCouriersSelected =
+    couriers.length > 0 && couriers.every((c) => selectedCourierSet.has(c.id));
+  const someCouriersSelected =
+    couriers.some((c) => selectedCourierSet.has(c.id)) && !allCouriersSelected;
+
+  useEffect(() => {
+    if (selectAllCouriersRef.current) {
+      selectAllCouriersRef.current.indeterminate = someCouriersSelected;
+    }
+  }, [someCouriersSelected]);
+
+  const toggleSelectCourier = (id: string) => {
+    setSelectedCourierIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllCouriers = () => {
+    if (allCouriersSelected) {
+      setSelectedCourierIds([]);
+    } else {
+      setSelectedCourierIds(couriers.map((c) => c.id));
+    }
+  };
+
+  const applyBulkApproveCouriers = () => {
+    if (selectedCourierIds.length === 0) return;
+    if (onBulkApproveCouriers) {
+      onBulkApproveCouriers(selectedCourierIds);
+    } else {
+      selectedCourierIds.forEach((id) => onApproveCourier(id));
+    }
+    notify(
+      `${selectedCourierIds.length} mandadero(s) aprobados en Aquí Fue Logística.`,
+    );
+    setSelectedCourierIds([]);
+  };
+
+  const applyBulkVerifyCouriers = () => {
+    if (selectedCourierIds.length === 0) return;
+    if (onBulkVerifyCourierDocsAndBank) {
+      onBulkVerifyCourierDocsAndBank(selectedCourierIds);
+    } else {
+      selectedCourierIds.forEach((id) => onVerifyCourierDocsAndBank(id));
+    }
+    notify(
+      `Documentos y cuentas bancarias verificados para ${selectedCourierIds.length} mandadero(s).`,
+    );
+    setSelectedCourierIds([]);
+  };
+
+  const applyBulkToggleCourierStatus = (active: boolean) => {
+    if (selectedCourierIds.length === 0) return;
+    if (onBulkToggleCourierNetworkStatus) {
+      onBulkToggleCourierNetworkStatus(selectedCourierIds, active);
+    } else {
+      selectedCourierIds.forEach((id) =>
+        onToggleCourierNetworkStatus(id, active),
+      );
+    }
+    notify(
+      `${selectedCourierIds.length} mandadero(s) ${
+        active ? 'activados en la red' : 'desactivados de la red'
+      }.`,
+    );
+    setSelectedCourierIds([]);
+  };
+
+  // Compradores filtrados con historial de pedidos
+  const filteredBuyers = useMemo(() => {
+    const q = buyerSearch.trim().toLowerCase();
+    return buyers.filter((buyer) => {
+      if (!q) return true;
+      return `${buyer.nombre} ${buyer.whatsapp} ${buyer.email || ''} ${buyer.vereda} ${buyer.direccion}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [buyers, buyerSearch]);
+
+  // Cuentas de comerciantes filtradas por titular, correo, teléfono o local asociado
+  const filteredOwners = useMemo(() => {
+    const q = ownerSearch.trim().toLowerCase();
+    return owners.filter((owner) => {
+      if (!q) return true;
+      const linkedNames = (ownerBusinessesMap.get(owner.id) ?? [])
+        .map((b) => b.nombre)
+        .join(' ');
+      return `${owner.nombre} ${owner.email} ${owner.telefono} ${linkedNames}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [owners, ownerSearch, ownerBusinessesMap]);
+
+  const visibleOwners = filteredOwners.slice(0, ownerLimit);
+
+  const applyFinancialPreset = (preset: '7d' | '14d' | '30d') => {
+    const days = preset === '7d' ? 7 : preset === '14d' ? 14 : 30;
+    const end = new Date();
+    const start = new Date();
+    start.setDate(end.getDate() - (days - 1));
+    setFinRangePreset(preset);
+    setFinStartDate(toLocalDateIso(start.getTime()));
+    setFinEndDate(toLocalDateIso(end.getTime()));
+  };
+
+  const financialAnalytics = useMemo(() => {
+    const baseline = buildEscrowDailyBaseline(30);
+    const map = new Map<string, EscrowDailyEntry & { totalVolume: number }>();
+
+    baseline.forEach((entry) => {
+      map.set(entry.dateIso, {
+        ...entry,
+        totalVolume: entry.liberado + entry.enDisputa + entry.enCustodia,
+      });
+    });
+
+    const months = [
+      'ene',
+      'feb',
+      'mar',
+      'abr',
+      'may',
+      'jun',
+      'jul',
+      'ago',
+      'sep',
+      'oct',
+      'nov',
+      'dic',
+    ];
+
+    const connectionByDate = new Map<string, number>();
+
+    orders.forEach((order) => {
+      const dateIso = toLocalDateIso(order.createdAtTs);
+      const b = getOrderBreakdown(order);
+      let bucket = map.get(dateIso);
+      if (!bucket) {
+        const d = new Date(order.createdAtTs);
+        bucket = {
+          dateIso,
+          label: `${String(d.getDate()).padStart(2, '0')} ${months[d.getMonth()]}`,
+          liberado: 0,
+          enDisputa: 0,
+          enCustodia: 0,
+          transactions: 0,
+          totalVolume: 0,
+        };
+        map.set(dateIso, bucket);
+      }
+
+      if (order.cancelledByAdmin || order.escrowState === 'reembolsado') {
+        bucket.enDisputa += b.totalDoorAmount;
+      } else if (
+        order.status === 'Entregado' ||
+        order.paidOnDelivery ||
+        order.escrowState === 'liberado'
+      ) {
+        bucket.liberado += b.totalDoorAmount;
+        connectionByDate.set(
+          dateIso,
+          (connectionByDate.get(dateIso) ?? 0) + b.connectionFee,
+        );
+      } else {
+        bucket.enCustodia += b.totalDoorAmount;
+        connectionByDate.set(
+          dateIso,
+          (connectionByDate.get(dateIso) ?? 0) + b.connectionFee,
+        );
+      }
+      bucket.transactions += 1;
+      bucket.totalVolume =
+        bucket.liberado + bucket.enDisputa + bucket.enCustodia;
+    });
+
+    const hasBothDates = Boolean(finStartDate && finEndDate);
+    const startBound =
+      hasBothDates && finStartDate > finEndDate ? finEndDate : finStartDate;
+    const endBound =
+      hasBothDates && finStartDate > finEndDate ? finStartDate : finEndDate;
+
+    const series = Array.from(map.values())
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+      .filter((entry) => {
+        if (startBound && entry.dateIso < startBound) return false;
+        if (endBound && entry.dateIso > endBound) return false;
+        return true;
+      })
+      .map((entry) => ({
+        ...entry,
+        connectionFees: connectionByDate.get(entry.dateIso) ?? 0,
+      }));
+
+    const periodReleased = series.reduce((sum, d) => sum + d.liberado, 0);
+    const periodDisputed = series.reduce((sum, d) => sum + d.enDisputa, 0);
+    const periodHeld = series.reduce((sum, d) => sum + d.enCustodia, 0);
+    const periodConnectionFees = series.reduce(
+      (sum, d) => sum + d.connectionFees,
+      0,
+    );
+    const periodTotalVolume = periodReleased + periodHeld;
+    const periodTxCount = series.reduce((sum, d) => sum + d.transactions, 0);
+
+    const resolvedTotal = periodReleased + periodDisputed;
+    const releasedPct =
+      resolvedTotal > 0 ? (periodReleased / resolvedTotal) * 100 : 0;
+    const disputedPct =
+      resolvedTotal > 0 ? (periodDisputed / resolvedTotal) * 100 : 0;
+
+    const pieData = [
+      {
+        name: 'Entregados y Pagados',
+        value: periodReleased,
+        color: '#1B4332',
+      },
+      {
+        name: 'Cancelados',
+        value: periodDisputed,
+        color: '#6B1724',
+      },
+    ];
+
+    return {
+      series,
+      periodReleased,
+      periodDisputed,
+      periodHeld,
+      periodConnectionFees,
+      periodTotalVolume,
+      periodTxCount,
+      releasedPct,
+      disputedPct,
+      pieData,
+      resolvedTotal,
+      startBound,
+      endBound,
+    };
+  }, [orders, finStartDate, finEndDate]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(event.target as Node)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  const handleExportEscrowCsv = () => {
+    if (financialAnalytics.series.length === 0) return;
+
+    const escapeCsv = (value: string | number) => {
+      const str = String(value);
+      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const startSlug = financialAnalytics.startBound || 'inicio';
+    const endSlug = financialAnalytics.endBound || 'fin';
+
+    const rows: Array<Array<string | number>> = [
+      ['ATENNTO - Reporte de Despachos, Volumen Comercial y Conexión Tecnológica'],
+      ['Rango de fechas', `${startSlug} a ${endSlug}`],
+      ['Generado por', `${adminName} (${adminEmail})`],
+      [
+        'Fecha de emisión',
+        new Date().toLocaleString('es-CO', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }),
+      ],
+      [],
+      [
+        'Fecha ISO',
+        'Día',
+        'Órdenes',
+        'Entregados y Pagados (COP)',
+        'En Curso (COP)',
+        'Cancelados (COP)',
+        'Tarifa Conexión ATENNTO (COP)',
+        'Volumen Diario (COP)',
+      ],
+      ...financialAnalytics.series.map((d) => [
+        d.dateIso,
+        d.label,
+        d.transactions,
+        d.liberado,
+        d.enCustodia,
+        d.enDisputa,
+        d.connectionFees,
+        d.totalVolume,
+      ]),
+      [],
+      [
+        'TOTAL PERÍODO',
+        `${financialAnalytics.series.length} día(s)`,
+        financialAnalytics.periodTxCount,
+        financialAnalytics.periodReleased,
+        financialAnalytics.periodHeld,
+        financialAnalytics.periodDisputed,
+        financialAnalytics.periodConnectionFees,
+        financialAnalytics.periodTotalVolume,
+      ],
+    ];
+
+    const csvContent =
+      '\uFEFF' + rows.map((row) => row.map(escapeCsv).join(',')).join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `atennto-reporte-despachos-${startSlug}_a_${endSlug}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setExportMenuOpen(false);
+    notify(
+      `Reporte CSV de despachos exportado (${financialAnalytics.series.length} días · ${startSlug} a ${endSlug}).`,
+    );
+  };
+
+  const handleExportEscrowPdf = () => {
+    if (financialAnalytics.series.length === 0) return;
+
+    const startSlug = financialAnalytics.startBound || 'inicio';
+    const endSlug = financialAnalytics.endBound || 'fin';
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const margin = 14;
+    const contentWidth = pageWidth - margin * 2;
+
+    // Encabezado institucional ATENNTO
+    doc.setFillColor(29, 53, 87); // #1D3557
+    doc.rect(0, 0, pageWidth, 28, 'F');
+    doc.setFillColor(107, 23, 36); // #6B1724
+    doc.rect(0, 28, pageWidth, 2, 'F');
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.text('ATENNTO · Reporte de Despachos y Volumen Comercial', margin, 12);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(
+      'Cisneros y Red Veredal del Nordeste · Despacho Inteligente y Conexión Tecnológica',
+      margin,
+      18,
+    );
+    doc.text(
+      `Período: ${startSlug} a ${endSlug}  |  Emitido: ${new Date().toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}`,
+      margin,
+      24,
+    );
+
+    // Subtítulo responsable
+    let y = 37;
+    doc.setTextColor(71, 85, 105);
+    doc.setFontSize(8.5);
+    doc.text(`Generado por: ${adminName} (${adminEmail})`, margin, y);
+    y += 5;
+
+    // 4 tarjetas KPI del período
+    const cardGap = 3;
+    const cardWidth = (contentWidth - cardGap * 3) / 4;
+    const cards = [
+      {
+        title: `Volumen (${financialAnalytics.series.length}d)`,
+        value: formatCop(financialAnalytics.periodTotalVolume),
+        sub: `${financialAnalytics.periodTxCount} despachos`,
+        border: [203, 213, 225] as const,
+        titleColor: [71, 85, 105] as const,
+        valueColor: [29, 53, 87] as const,
+      },
+      {
+        title: 'Entregados y Pag.',
+        value: formatCop(financialAnalytics.periodReleased),
+        sub: `${financialAnalytics.releasedPct.toFixed(1)}% cerrados`,
+        border: [167, 243, 208] as const,
+        titleColor: [27, 67, 50] as const,
+        valueColor: [27, 67, 50] as const,
+      },
+      {
+        title: 'Conexión ATENNTO',
+        value: formatCop(financialAnalytics.periodConnectionFees),
+        sub: 'Tarifa tecnológica',
+        border: [254, 205, 211] as const,
+        titleColor: [107, 23, 36] as const,
+        valueColor: [107, 23, 36] as const,
+      },
+      {
+        title: 'En Curso',
+        value: formatCop(financialAnalytics.periodHeld),
+        sub: 'Pago en puerta',
+        border: [253, 230, 138] as const,
+        titleColor: [146, 64, 14] as const,
+        valueColor: [146, 64, 14] as const,
+      },
+    ];
+
+    cards.forEach((card, idx) => {
+      const cx = margin + idx * (cardWidth + cardGap);
+      doc.setFillColor(248, 249, 250);
+      doc.setDrawColor(card.border[0], card.border[1], card.border[2]);
+      doc.roundedRect(cx, y, cardWidth, 19, 2, 2, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(
+        card.titleColor[0],
+        card.titleColor[1],
+        card.titleColor[2],
+      );
+      doc.text(card.title, cx + 2.5, y + 5.5);
+
+      doc.setFontSize(9.5);
+      doc.setTextColor(
+        card.valueColor[0],
+        card.valueColor[1],
+        card.valueColor[2],
+      );
+      doc.text(card.value, cx + 2.5, y + 11.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(100, 116, 139);
+      doc.text(card.sub, cx + 2.5, y + 16.5);
+    });
+
+    y += 25;
+
+    // Barra visual de distribución Liberados vs En Disputa
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(29, 53, 87);
+    doc.text(
+      'Distribución de Fondos Resueltos (Liberados vs. En Disputa)',
+      margin,
+      y,
+    );
+    y += 3.5;
+
+    const barHeight = 5;
+    const relRatio =
+      financialAnalytics.resolvedTotal > 0
+        ? financialAnalytics.periodReleased / financialAnalytics.resolvedTotal
+        : 1;
+    const relWidth = Math.max(0, Math.min(contentWidth, contentWidth * relRatio));
+
+    if (financialAnalytics.resolvedTotal > 0) {
+      if (relWidth > 0) {
+        doc.setFillColor(27, 67, 50); // #1B4332
+        doc.rect(margin, y, relWidth, barHeight, 'F');
+      }
+      if (contentWidth - relWidth > 0) {
+        doc.setFillColor(107, 23, 36); // #6B1724
+        doc.rect(margin + relWidth, y, contentWidth - relWidth, barHeight, 'F');
+      }
+    } else {
+      doc.setFillColor(226, 232, 240);
+      doc.rect(margin, y, contentWidth, barHeight, 'F');
+    }
+    y += 9;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(27, 67, 50);
+    doc.text(
+      `Liberados: ${formatCop(financialAnalytics.periodReleased)} (${financialAnalytics.releasedPct.toFixed(1)}%)`,
+      margin,
+      y,
+    );
+    doc.setTextColor(107, 23, 36);
+    doc.text(
+      `En Disputa / Reembolso: ${formatCop(financialAnalytics.periodDisputed)} (${financialAnalytics.disputedPct.toFixed(1)}%)`,
+      margin + 88,
+      y,
+    );
+    y += 8;
+
+    // Tabla de detalle diario
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(29, 53, 87);
+    doc.text('Detalle Diario de Transacciones en Escrow', margin, y);
+    y += 4;
+
+    const colWidths = [24, 18, 14, 32, 30, 30, 34]; // suma = 182mm (contentWidth = 182mm)
+    const headers = [
+      'Fecha',
+      'Día',
+      'Tx',
+      'Liberados',
+      'En Custodia',
+      'En Disputa',
+      'Total Día',
+    ];
+
+    const drawTableHeader = (topY: number) => {
+      doc.setFillColor(29, 53, 87);
+      doc.rect(margin, topY, contentWidth, 7, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(255, 255, 255);
+
+      let colX = margin;
+      headers.forEach((h, i) => {
+        if (i >= 2) {
+          doc.text(h, colX + colWidths[i] - 2, topY + 4.8, { align: 'right' });
+        } else {
+          doc.text(h, colX + 2, topY + 4.8);
+        }
+        colX += colWidths[i];
+      });
+      return topY + 7;
+    };
+
+    y = drawTableHeader(y);
+
+    financialAnalytics.series.forEach((row, index) => {
+      if (y > pageHeight - 24) {
+        doc.addPage();
+        y = 16;
+        y = drawTableHeader(y);
+      }
+
+      if (index % 2 === 1) {
+        doc.setFillColor(248, 249, 250);
+        doc.rect(margin, y, contentWidth, 6.2, 'F');
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.line(margin, y + 6.2, margin + contentWidth, y + 6.2);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(30, 41, 59);
+
+      const cells = [
+        row.dateIso,
+        row.label,
+        String(row.transactions),
+        formatCop(row.liberado),
+        formatCop(row.enCustodia),
+        formatCop(row.enDisputa),
+        formatCop(row.totalVolume),
+      ];
+
+      let colX = margin;
+      cells.forEach((cell, i) => {
+        if (i === 3) doc.setTextColor(27, 67, 50);
+        else if (i === 5 && row.enDisputa > 0) doc.setTextColor(107, 23, 36);
+        else if (i === 6) {
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(29, 53, 87);
+        } else {
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(30, 41, 59);
+        }
+
+        if (i >= 2) {
+          doc.text(cell, colX + colWidths[i] - 2, y + 4.3, { align: 'right' });
+        } else {
+          doc.text(cell, colX + 2, y + 4.3);
+        }
+        colX += colWidths[i];
+      });
+
+      y += 6.2;
+    });
+
+    // Fila de totales
+    if (y > pageHeight - 20) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, y, contentWidth, 7.2, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(29, 53, 87);
+
+    const totalCells = [
+      'TOTAL',
+      `${financialAnalytics.series.length}d`,
+      String(financialAnalytics.periodTxCount),
+      formatCop(financialAnalytics.periodReleased),
+      formatCop(financialAnalytics.periodHeld),
+      formatCop(financialAnalytics.periodDisputed),
+      formatCop(financialAnalytics.periodTotalVolume),
+    ];
+
+    let totalX = margin;
+    totalCells.forEach((cell, i) => {
+      if (i >= 2) {
+        doc.text(cell, totalX + colWidths[i] - 2, y + 4.9, { align: 'right' });
+      } else {
+        doc.text(cell, totalX + 2, y + 4.9);
+      }
+      totalX += colWidths[i];
+    });
+
+    // Pie de página en todas las páginas
+    const totalPages = doc.getNumberOfPages();
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        `ATENNTO · Torre de Control Interna · Página ${p} de ${totalPages}`,
+        pageWidth / 2,
+        pageHeight - 8,
+        { align: 'center' },
+      );
+    }
+
+    doc.save(`atennto-reporte-despachos-${startSlug}_a_${endSlug}.pdf`);
+    setExportMenuOpen(false);
+    notify(
+      `Reporte PDF de despachos exportado (${financialAnalytics.series.length} días · ${startSlug} a ${endSlug}).`,
+    );
+  };
+
+  const filteredOrders = useMemo(() => {
+    return [...orders]
+      .sort((a, b) => b.createdAtTs - a.createdAtTs)
+      .filter((o) =>
+        orderFilter === 'todos' ? true : o.escrowState === orderFilter,
+      );
+  }, [orders, orderFilter]);
+
+  const filteredRatings = useMemo(() => {
+    const q = ratingSearch.trim().toLowerCase();
+    return ratings.filter((r) => {
+      if (ratingFilter === 'activos' && r.hiddenByAdmin) return false;
+      if (ratingFilter === 'anulados' && !r.hiddenByAdmin) return false;
+      if (!q) return true;
+      const biz = businesses.find((b) => b.id === r.businessId);
+      return `${biz?.nombre || ''} ${r.customerName} ${r.comment || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [ratings, ratingFilter, ratingSearch, businesses]);
+
+  const openAdminEditor = (biz: BusinessRecord) => {
+    const linkedOwner = ownerMap.get(biz.ownerId);
+    const baseCoords = getBusinessCoordinates(biz);
+    setEditingBiz(biz);
+    setEditOwnerNombre(linkedOwner?.nombre ?? `Admin ${biz.nombre}`);
+    setEditOwnerEmail(
+      linkedOwner?.email ?? buildUniqueBusinessEmail(biz.nombre, owners),
+    );
+    setEditOwnerTelefono(
+      linkedOwner?.telefono ??
+        (biz.telefono.replace(/\D/g, '') || 'Sin WhatsApp'),
+    );
+    setEditOwnerPassword(linkedOwner?.password ?? generateReadablePassword());
+    setShowModalOwnerPassword(true);
+    setModalCredNotice(null);
+    setEditNombre(biz.nombre);
+    setEditSector(biz.sector);
+    setEditCategoria(biz.categoria ?? '');
+    setEditPlan(biz.plan);
+    setEditTelefono(biz.telefono);
+    setEditDireccion(biz.direccion);
+    setEditHorario(biz.horario ?? '');
+    setEditFoto(biz.foto ?? '');
+    setEditLogo(biz.logo ?? '');
+    setEditCatalog(
+      biz.catalog
+        ? biz.catalog.map((item) => ({ ...item, fotos: [...item.fotos] }))
+        : [],
+    );
+    setEditDescripcion(biz.descripcion);
+    setEditAdHeadline(biz.adHeadline ?? '');
+    setEditMapsUrl(biz.mapsUrl ?? '');
+    setEditMapsQuery(biz.mapsQuery ?? '');
+    setEditLat(String(baseCoords.lat));
+    setEditLng(String(baseCoords.lng));
+    setEditInstagram(biz.redes?.instagram ?? '');
+    setEditFacebook(biz.redes?.facebook ?? '');
+    setEditTiktok(biz.redes?.tiktok ?? '');
+    setEditWeb(biz.redes?.web ?? '');
+    setNewProdName('');
+    setNewProdPrice('');
+    setNewProdDesc('');
+    setNewProdPhoto('');
+  };
+
+  const handleAssignDedicatedOwnerInModal = () => {
+    if (!editingBiz || !onAdminAssignIndividualOwner) return;
+    const rawDigits = editTelefono.replace(/\D/g, '');
+    const cleanPhone =
+      rawDigits.length >= 10
+        ? rawDigits.startsWith('57')
+          ? rawDigits.slice(2, 12)
+          : rawDigits.slice(0, 10)
+        : '3140000000';
+    const nextEmail = buildUniqueBusinessEmail(editingBiz.nombre, owners);
+    const nextPassword = generateReadablePassword();
+    const newOwner: OwnerRecord = {
+      id: `owner-biz-${editingBiz.id}-${Date.now().toString().slice(-4)}`,
+      nombre: `Admin ${editNombre.trim() || editingBiz.nombre}`,
+      telefono: cleanPhone,
+      email: nextEmail,
+      password: nextPassword,
+    };
+    onAdminAssignIndividualOwner(editingBiz.id, newOwner);
+    setEditingBiz((prev) => (prev ? { ...prev, ownerId: newOwner.id } : null));
+    setEditOwnerNombre(newOwner.nombre);
+    setEditOwnerEmail(newOwner.email);
+    setEditOwnerTelefono(newOwner.telefono);
+    setEditOwnerPassword(newOwner.password);
+    setShowModalOwnerPassword(true);
+    setModalCredNotice(
+      `Acceso propio creado para "${editingBiz.nombre}": ${newOwner.email} / ${newOwner.password}`,
+    );
+    notify(
+      `Acceso propio generado para "${editingBiz.nombre}" (${newOwner.email}).`,
+    );
+  };
+
+  const handleSaveModalOwnerCredentials = () => {
+    if (!editingBiz) return;
+    const linkedOwner = ownerMap.get(editingBiz.ownerId);
+    const trimmedEmail = editOwnerEmail.trim();
+    const trimmedPassword = editOwnerPassword.trim();
+    if (!trimmedEmail || !trimmedPassword) {
+      setModalCredNotice(
+        'Ingresa un correo/usuario y una contraseña válida antes de guardar.',
+      );
+      return;
+    }
+
+    if (linkedOwner && onAdminUpdateOwner) {
+      onAdminUpdateOwner({
+        ...linkedOwner,
+        nombre: editOwnerNombre.trim() || linkedOwner.nombre,
+        email: trimmedEmail,
+        telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
+        password: trimmedPassword,
+      });
+      setModalCredNotice(
+        `Credenciales actualizadas para ${trimmedEmail}. Ya puedes copiar o enviar la clave.`,
+      );
+      notify(`Contraseña de "${trimmedEmail}" actualizada correctamente.`);
+    } else if (onAdminAssignIndividualOwner) {
+      const created: OwnerRecord = {
+        id: `owner-biz-${editingBiz.id}-${Date.now().toString().slice(-4)}`,
+        nombre: editOwnerNombre.trim() || `Admin ${editingBiz.nombre}`,
+        telefono: editOwnerTelefono.trim() || '3140000000',
+        email: trimmedEmail,
+        password: trimmedPassword,
+      };
+      onAdminAssignIndividualOwner(editingBiz.id, created);
+      setEditingBiz((prev) => (prev ? { ...prev, ownerId: created.id } : null));
+      setModalCredNotice(
+        `Acceso creado y asignado a "${editingBiz.nombre}": ${trimmedEmail}.`,
+      );
+      notify(`Acceso propio guardado para "${editingBiz.nombre}".`);
+    }
+  };
+
+  const handleCoverFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    readFileAsDataUrl(file, (url) => setEditFoto(url));
+  };
+
+  const handleLogoFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    readFileAsDataUrl(file, (url) => setEditLogo(url));
+  };
+
+  const handleProductPhotoUpload = (
+    productId: string,
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    readFileAsDataUrl(file, (url) => {
+      setEditCatalog((prev) =>
+        prev.map((item) => {
+          if (item.id !== productId) return item;
+          const nextPhotos = [...item.fotos, url].slice(0, 3);
+          return { ...item, fotos: nextPhotos };
+        }),
+      );
+    });
+  };
+
+  const handleReplaceProductPhotoUrl = (
+    productId: string,
+    photoIndex: number,
+    nextUrl: string,
+  ) => {
+    setEditCatalog((prev) =>
+      prev.map((item) => {
+        if (item.id !== productId) return item;
+        const copy = [...item.fotos];
+        copy[photoIndex] = nextUrl;
+        return { ...item, fotos: copy };
+      }),
+    );
+  };
+
+  const handleDeleteProductPhoto = (productId: string, photoIndex: number) => {
+    setEditCatalog((prev) =>
+      prev.map((item) => {
+        if (item.id !== productId) return item;
+        return {
+          ...item,
+          fotos: item.fotos.filter((_, idx) => idx !== photoIndex),
+        };
+      }),
+    );
+  };
+
+  const handleAddProductPhotoSlot = (productId: string) => {
+    setEditCatalog((prev) =>
+      prev.map((item) => {
+        if (item.id !== productId || item.fotos.length >= 3) return item;
+        return {
+          ...item,
+          fotos: [...item.fotos, editFoto || ''],
+        };
+      }),
+    );
+  };
+
+  const handleAddAdminProduct = () => {
+    if (newProdName.trim().length < 2) return;
+    const item: CatalogItem = {
+      id: `cat-adm-${Date.now()}`,
+      nombre: newProdName.trim(),
+      precio: newProdPrice.trim() || '$20.000 COP',
+      descripcion:
+        newProdDesc.trim() || 'Producto o servicio verificado por ATENNTO.',
+      fotos: newProdPhoto.trim() ? [newProdPhoto.trim()] : [],
+    };
+    setEditCatalog((prev) => [...prev, item]);
+    setNewProdName('');
+    setNewProdPrice('');
+    setNewProdDesc('');
+    setNewProdPhoto('');
+  };
+
+  const handleSaveAdminEdit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingBiz) return;
+    const parsedLat = Number(editLat);
+    const parsedLng = Number(editLng);
+    const baseCoords = getBusinessCoordinates(editingBiz);
+    const finalLat =
+      Number.isFinite(parsedLat) && parsedLat >= -90 && parsedLat <= 90
+        ? Number(parsedLat.toFixed(6))
+        : baseCoords.lat;
+    const finalLng =
+      Number.isFinite(parsedLng) && parsedLng >= -180 && parsedLng <= 180
+        ? Number(parsedLng.toFixed(6))
+        : baseCoords.lng;
+
+    const updated: BusinessRecord = {
+      ...editingBiz,
+      nombre: editNombre.trim() || editingBiz.nombre,
+      sector: editSector,
+      categoria: editCategoria.trim() || undefined,
+      plan: editPlan,
+      planSinAsignar: false,
+      telefono: editTelefono.trim() || 'Sin WhatsApp',
+      direccion: editDireccion.trim() || 'Cisneros',
+      horario: editHorario.trim() || undefined,
+      foto: editFoto.trim(),
+      logo: editLogo.trim() || undefined,
+      catalog: editCatalog.map((item) => ({
+        ...item,
+        fotos: item.fotos.map((f) => f.trim()).filter(Boolean),
+      })),
+      descripcion: editDescripcion.trim() || editingBiz.descripcion,
+      adHeadline: editAdHeadline.trim() || undefined,
+      mapsUrl: editMapsUrl.trim() || undefined,
+      mapsQuery: editMapsQuery.trim() || undefined,
+      lat: finalLat,
+      lng: finalLng,
+      redes: {
+        ...editingBiz.redes,
+        instagram: editInstagram.trim() || undefined,
+        facebook: editFacebook.trim() || undefined,
+        tiktok: editTiktok.trim() || undefined,
+        web: editWeb.trim() || undefined,
+      },
+    };
+    onAdminUpdateBusiness(updated);
+
+    const linkedOwner = ownerMap.get(editingBiz.ownerId);
+    if (
+      linkedOwner &&
+      onAdminUpdateOwner &&
+      editOwnerEmail.trim() &&
+      editOwnerPassword.trim()
+    ) {
+      const nextOwner: OwnerRecord = {
+        ...linkedOwner,
+        nombre: editOwnerNombre.trim() || linkedOwner.nombre,
+        email: editOwnerEmail.trim(),
+        telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
+        password: editOwnerPassword.trim(),
+      };
+      if (
+        nextOwner.nombre !== linkedOwner.nombre ||
+        nextOwner.email !== linkedOwner.email ||
+        nextOwner.telefono !== linkedOwner.telefono ||
+        nextOwner.password !== linkedOwner.password
+      ) {
+        onAdminUpdateOwner(nextOwner);
+      }
+    }
+
+    notify(
+      `Comercio "${updated.nombre}" y sus credenciales actualizados globalmente.`,
+    );
+    setEditingBiz(null);
+  };
+
+  const handleDownloadAllCredentials = (format: 'PDF' | 'CSV') => {
+    const payload = {
+      adminName,
+      adminEmail,
+      owners,
+      businesses,
+      couriers,
+      buyers,
+    };
+    const result =
+      format === 'PDF'
+        ? exportAllCredentialsPdf(payload)
+        : exportAllCredentialsCsv(payload);
+    setCredentialsMenuOpen(false);
+    onLogCredentialsExport?.(format, result.totalAccounts, result.filename);
+    notify(
+      `Documento ${format} descargado: ${result.filename} (${result.totalAccounts} cuenta(s) con usuario y clave).`,
+    );
+  };
+
+  useEffect(() => {
+    if (!credentialsMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        credentialsMenuRef.current &&
+        !credentialsMenuRef.current.contains(event.target as Node)
+      ) {
+        setCredentialsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [credentialsMenuOpen]);
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-[#F8F9FA] pb-20">
+      {/* Cabecera Torre de Control Interna */}
+      <div className="bg-white border-b border-slate-200">
+        <div className="h-1.5 bg-gradient-to-r from-[#6B1724] via-[#1D3557] to-[#1B4332]" />
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-4">
+              <AtenntoLogo className="h-7 sm:h-8 w-auto shrink-0" />
+              <div className="border-l border-slate-200 pl-4 space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#1D3557] text-white text-xs font-bold">
+                  <span>🛡️ Torre de Control ATENNTO · Superadmin</span>
+                </div>
+                <h1 className="font-display text-lg sm:text-xl font-bold text-[#1D3557]">
+                  Consola Maestra · {adminName} ({adminEmail})
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div ref={credentialsMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setCredentialsMenuOpen((prev) => !prev)}
+                  aria-expanded={credentialsMenuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap transition-colors"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>Descargar Usuarios y Claves</span>
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+
+                {credentialsMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-40"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleDownloadAllCredentials('PDF')}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-start gap-2.5 text-xs"
+                    >
+                      <FileText
+                        className="w-4 h-4 text-[#6B1724] shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="font-bold text-[#1D3557]">
+                          Documento PDF Oficial
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Todas las cuentas y claves listas para imprimir o archivar
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleDownloadAllCredentials('CSV')}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-start gap-2.5 text-xs border-t border-slate-100"
+                    >
+                      <FileSpreadsheet
+                        className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="font-bold text-[#1D3557]">
+                          Hoja Excel / CSV (.csv)
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Tabla completa con rol, usuario, teléfono y contraseña
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {onResetOperationalHistory && (
+                confirmClearHistory ? (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300">
+                    <span className="text-[11px] font-bold text-amber-900 whitespace-nowrap">
+                      ¿Borrar historial?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetOperationalHistory();
+                        setConfirmClearHistory(false);
+                        notify(
+                          'Historial operativo limpio: pedidos, métricas, logs, billetera y rutas GPS reiniciados a cero.',
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-[#6B1724] hover:bg-[#58121D] text-white text-[11px] font-bold whitespace-nowrap"
+                    >
+                      Sí, limpiar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="px-2 py-1 rounded-md bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:text-[#6B1724] min-h-[42px] whitespace-nowrap"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Limpiar historial</span>
+                  </button>
+                )
+              )}
+
+              {onExportMasterBackup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportMasterBackup();
+                    notify('Respaldo maestro JSON descargado correctamente.');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>Descargar Respaldo JSON</span>
+                </button>
+              )}
+
+              {onImportMasterBackup && (
+                <>
+                  <input
+                    ref={jsonBackupInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(ev: ChangeEvent<HTMLInputElement>) => {
+                      const file = ev.target.files?.[0];
+                      ev.target.value = '';
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const rawText =
+                          typeof reader.result === 'string'
+                            ? reader.result
+                            : '';
+                        const res = onImportMasterBackup(rawText);
+                        notify(res.message);
+                      };
+                      reader.onerror = () => {
+                        notify('No fue posible leer el archivo JSON seleccionado.');
+                      };
+                      reader.readAsText(file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jsonBackupInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px] whitespace-nowrap"
+                  >
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>Cargar JSON</span>
+                  </button>
+                </>
+              )}
+
+              {onImportBusinessesFromExcel && (
+                <button
+                  type="button"
+                  onClick={() => setExcelModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-[#1B4332]/30 text-xs sm:text-sm font-semibold text-[#1B4332] min-h-[42px] whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                  <span>Actualizar BD (Excel)</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onBackToPublic}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#F8F9FA] hover:bg-slate-200/70 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px]"
+              >
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Vista Directorio Público</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Cerrar sesión gerencial (cierre automático tras 15 min de inactividad)"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-xs sm:text-sm font-semibold text-white min-h-[42px] whitespace-nowrap transition-colors"
+              >
+                <span aria-hidden="true">🚪</span>
+                <span>Cerrar Sesión</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Tarjetas KPI en tiempo real */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#1D3557]">
+                <span>Visitas totales</span>
+                <Activity className="w-4 h-4 text-[#457B9D]" aria-hidden="true" />
+              </div>
+              <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
+                {attractionSummary.totalVisits.toLocaleString('es-CO')}
+              </p>
+              <p className="text-xs text-slate-500 tabular-nums">
+                {attractionSummary.totalWhatsappClicks.toLocaleString('es-CO')}{' '}
+                clics a WhatsApp
+              </p>
+            </div>
+
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
+                <span>Comercios activos</span>
+                <Store className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
+              </div>
+              <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
+                {activeBusinessesCount}
+                <span className="text-sm font-medium text-slate-500">
+                  {' '}
+                  / {businesses.length}
+                </span>
+              </p>
+              <p className="text-xs text-slate-500">
+                Publicados en la vitrina de Cisneros
+              </p>
+            </div>
+
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#6B1724]">
+                <span>Órdenes Despachadas</span>
+                <ShoppingBag
+                  className="w-4 h-4 text-[#6B1724]"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="font-mono text-2xl font-bold text-[#6B1724] tabular-nums">
+                {orders.length}
+              </p>
+              <p className="text-xs text-slate-500 tabular-nums">
+                {financialSummary.activeOrdersCount} en curso ·{' '}
+                {financialSummary.settledCount} entregadas ·{' '}
+                {carrielItemsCount} en Carriel
+              </p>
+            </div>
+
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
+                <span>Volumen Comercial Cisneros</span>
+                <Wallet className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
+              </div>
+              <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
+                {formatCop(financialSummary.totalCommercialVolume)}
+              </p>
+              <p className="text-xs text-[#6B1724] font-semibold tabular-nums">
+                Conexión ATENNTO: {formatCop(financialSummary.totalConnectionFees)}
+              </p>
+            </div>
+          </div>
+
+          {/* Navegación de los Módulos de Control Total */}
+          <div className="flex flex-wrap gap-2 pt-1">
+            {[
+              {
+                id: 'metricas' as SuperadminTab,
+                label: 'A. Métricas y Calor',
+                icon: TrendingUp,
+              },
+              {
+                id: 'comercios' as SuperadminTab,
+                label: `B. Comercios (${businesses.length})`,
+                icon: Store,
+              },
+              {
+                id: 'auditoria_comercios' as SuperadminTab,
+                label: `🏛️ Auditoría y Validación de Comercios (${businesses.filter((b) => isBusinessPendingKyb(b)).length} pend.)`,
+                icon: Landmark,
+              },
+              {
+                id: 'mandaderos' as SuperadminTab,
+                label: `C. Usuarios y Claves (${couriers.length + buyers.length + owners.length})`,
+                icon: Users,
+              },
+              {
+                id: 'seguridad_mandaderos' as SuperadminTab,
+                label: `🛡️ Auditoría y Seguridad Mandaderos (${couriers.filter((c) => isCourierPendingStatus(c.status)).length} pend.)`,
+                icon: ShieldCheck,
+              },
+              {
+                id: 'finanzas' as SuperadminTab,
+                label: `D. Despachos y Volumen (${orders.length})`,
+                icon: Wallet,
+              },
+              {
+                id: 'pasarela_wompi' as SuperadminTab,
+                label: `💳 Gestión de Pasarela y Transacciones (${wompiTransactions?.length ?? 0})`,
+                icon: CreditCard,
+              },
+              {
+                id: 'reputacion' as SuperadminTab,
+                label: `E. Reputación COCO (${ratings.length})`,
+                icon: Award,
+              },
+              {
+                id: 'auditoria' as SuperadminTab,
+                label: `F. Logs de Auditoría (${auditLogs.length})`,
+                icon: ClipboardList,
+              },
+              {
+                id: 'mapa_gps' as SuperadminTab,
+                label: 'G. Mapa Real y Calor',
+                icon: MapPin,
+              },
+              {
+                id: 'etiquetas' as SuperadminTab,
+                label: `H. Etiquetas Diarias (${dailyTags.length})`,
+                icon: Tag,
+              },
+              {
+                id: 'notificaciones_push' as SuperadminTab,
+                label: `🔔 Notificaciones Push (${globalBroadcasts.length})`,
+                icon: Bell,
+              },
+              {
+                id: 'seguridad_torre' as SuperadminTab,
+                label: `🔐 Gestión de Equipo / Staff (${adminAuth?.perfilesAdmin.length ?? 0})`,
+                icon: KeyRound,
+              },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[42px] whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#6B1724] text-white'
+                      : 'bg-[#F8F9FA] text-[#1D3557] border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        {pendingApprovalBusinesses.length > 0 && activeTab !== 'comercios' && (
+          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+              <span>
+                Tienes{' '}
+                <strong>
+                  {pendingApprovalBusinesses.length} comercio(s) por aprobar
+                </strong>{' '}
+                antes de publicarse en el directorio público.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('comercios')}
+              className="px-3 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-bold transition-colors"
+            >
+              Revisar Comercios por Aprobar
+            </button>
+          </div>
+        )}
+
+        {actionNotice && (
+          <div className="bg-emerald-50 border border-[#1B4332]/30 text-[#1B4332] rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{actionNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionNotice(null)}
+              aria-label="Ocultar aviso"
+              className="text-xs underline"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
+        {/* MÓDULO A: TABLERO DE MÉTRICAS, ATRACCIÓN Y MAPA DE CALOR COMERCIAL */}
+        {activeTab === 'metricas' && (
+          <section className="space-y-6">
+            <PlatformGrowthSummary
+              orders={orders}
+              businesses={businesses}
+              businessMetrics={businessMetrics}
+              sectorSearches={sectorSearches}
+            />
+
+            <ControlTowerLiveMap
+              businesses={businesses}
+              couriers={couriers}
+              orders={orders}
+              onUpdateCourierGps={onUpdateCourierGps}
+              onInspectOrderTracker={onInspectOrderTracker}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Tasa de Conversión */}
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[#6B1724]">
+                    Embudo de Atracción en Cisneros
+                  </p>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Tasa de Conversión Global
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Porcentaje de visitas a Locales Virtuales que terminan en
+                    contacto por WhatsApp o compra con el Carriel.
+                  </p>
+                </div>
+
+                <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 flex items-baseline justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500">
+                      Conversión efectiva total
+                    </p>
+                    <p className="font-mono text-3xl font-extrabold text-[#1B4332] tabular-nums">
+                      {attractionSummary.overallConversionPct.toFixed(1)}%
+                    </p>
+                  </div>
+                  <div className="text-right text-xs text-slate-600 font-mono tabular-nums space-y-0.5">
+                    <p>
+                      WhatsApp:{' '}
+                      <strong>
+                        {attractionSummary.whatsappRatePct.toFixed(1)}%
+                      </strong>
+                    </p>
+                    <p>
+                      Compras:{' '}
+                      <strong>
+                        {attractionSummary.purchaseRatePct.toFixed(2)}%
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-slate-600">
+                      1. Visitas a Locales Virtuales
+                    </span>
+                    <span className="font-mono font-bold text-[#1D3557] tabular-nums">
+                      {attractionSummary.totalVisits.toLocaleString('es-CO')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-slate-600">
+                      2. Clics al botón de WhatsApp
+                    </span>
+                    <span className="font-mono font-bold text-[#1B4332] tabular-nums">
+                      {attractionSummary.totalWhatsappClicks.toLocaleString(
+                        'es-CO',
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">
+                      3. Órdenes cerradas en Carriel
+                    </span>
+                    <span className="font-mono font-bold text-[#6B1724] tabular-nums">
+                      {orders.length}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mapa de Calor Comercial: Sectores más buscados */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#1B4332]">
+                      Mapa de Calor Comercial
+                    </p>
+                    <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                      Sectores Más Buscados y Visitados
+                    </h2>
+                  </div>
+                  <Flame className="w-5 h-5 text-[#6B1724]" aria-hidden="true" />
+                </div>
+
+                <div className="space-y-3.5">
+                  {attractionSummary.sectorHeat.map((row, index) => {
+                    const widthPct = Math.max(
+                      12,
+                      Math.round((row.heatScore / attractionSummary.maxHeat) * 100),
+                    );
+                    const barColor =
+                      index === 0
+                        ? 'bg-[#6B1724]'
+                        : index === 1
+                          ? 'bg-[#1D3557]'
+                          : index === 2
+                            ? 'bg-[#1B4332]'
+                            : 'bg-[#457B9D]';
+
+                    return (
+                      <div key={row.sector} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-[#1D3557]">
+                            {index + 1}. {row.sector}{' '}
+                            <span className="font-normal text-slate-500">
+                              ({row.businessCount} locales)
+                            </span>
+                          </span>
+                          <span className="font-mono text-slate-600 tabular-nums">
+                            {row.searches.toLocaleString('es-CO')} búsquedas ·{' '}
+                            {row.visits.toLocaleString('es-CO')} visitas ·{' '}
+                            {row.whatsappClicks.toLocaleString('es-CO')} WA
+                          </span>
+                        </div>
+                        <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Tabla: Comercios más visitados y ranking de clics WhatsApp */}
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Ranking de Atracción: Visitas y Clics a WhatsApp
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Top 12 comercios con mayor tráfico y conversión en tiempo
+                    real.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'visits', label: 'Más visitados' },
+                      { id: 'whatsapp', label: 'Más clics WhatsApp' },
+                      { id: 'conversion', label: 'Mayor conversión %' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRankingSort(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        rankingSort === opt.id
+                          ? 'bg-[#1D3557] text-white border-[#1D3557]'
+                          : 'bg-[#F8F9FA] text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="bg-[#F8F9FA] border-b border-slate-200 text-xs font-bold text-[#1D3557]">
+                      <th className="py-3 px-4 w-12">#</th>
+                      <th className="py-3 px-4">Comercio</th>
+                      <th className="py-3 px-4">Sector</th>
+                      <th className="py-3 px-4">Plan</th>
+                      <th className="py-3 px-4 text-right">Visitas</th>
+                      <th className="py-3 px-4 text-right">Clics WhatsApp</th>
+                      <th className="py-3 px-4 text-right">Órdenes</th>
+                      <th className="py-3 px-4 text-right">Conversión</th>
+                      <th className="py-3 px-4 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {attractionSummary.topBusinesses.map((row, idx) => (
+                      <tr
+                        key={row.biz.id}
+                        className="hover:bg-slate-50/80 transition-colors"
+                      >
+                        <td className="py-3 px-4 font-mono font-bold text-slate-500 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-[#1D3557]">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                              <ResilientImage
+                                src={row.biz.logo || row.biz.foto}
+                                alt={row.biz.nombre}
+                                className="w-full h-full object-cover"
+                                fallbackLabel={row.biz.nombre}
+                              />
+                            </div>
+                            <span className="truncate max-w-[180px]">
+                              {row.biz.nombre}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                          {row.biz.sector}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-[#6B1724] whitespace-nowrap">
+                          {PLAN_LABELS[row.biz.plan]}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#1D3557] tabular-nums">
+                          {row.visits.toLocaleString('es-CO')}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#1B4332] tabular-nums">
+                          {row.whatsappClicks.toLocaleString('es-CO')}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
+                          {row.ordersCount}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#6B1724] tabular-nums">
+                          {row.conversionPct.toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openAdminEditor(row.biz)}
+                              className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPreviewBusiness(row.biz.id)}
+                              className="px-2.5 py-1 rounded border border-slate-300 text-xs font-semibold text-[#1D3557] hover:bg-slate-100"
+                            >
+                              Ver
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Vista rápida de Logs de Auditoría en tiempo real */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#1D3557] flex items-center gap-2">
+                    <ClipboardList
+                      className="w-4 h-4 text-[#6B1724]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Actividad Reciente de Administradores (Logs de Auditoría)
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Últimos cambios de planes, liberaciones Escrow y
+                    suspensiones registradas en la Torre de Control.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetLogs =
+                        overviewAuditCategory === 'todos'
+                          ? auditLogs
+                          : auditLogs.filter(
+                              (l) => l.category === overviewAuditCategory,
+                            );
+                      const { filename, count } = exportAuditLogsToCsv(
+                        targetLogs,
+                        { categorySlug: overviewAuditCategory },
+                      );
+                      notify(
+                        `Auditoría exportada: ${filename} (${count} registro${count === 1 ? '' : 's'}).`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Exportar Auditoría</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('auditoria')}
+                    className="px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    Abrir historial completo ({auditLogs.length})
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filtrar actividad reciente por categoría"
+              >
+                {AUDIT_FILTER_CATEGORIES.map((cat) => {
+                  const active = overviewAuditCategory === cat.id;
+                  const count =
+                    cat.id === 'todos'
+                      ? auditLogs.length
+                      : auditLogs.filter((l) => l.category === cat.id).length;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setOverviewAuditCategory(cat.id)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#1D3557] text-white border-[#1D3557]'
+                          : 'bg-[#F8F9FA] text-slate-700 border-slate-200 hover:border-[#1D3557]/40'
+                      }`}
+                    >
+                      <span>{cat.label}</span>
+                      <span
+                        className={`font-mono tabular-nums ${
+                          active ? 'text-white/85' : 'text-slate-500'
+                        }`}
+                      >
+                        ({count})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(() => {
+                const recentFiltered = [...auditLogs]
+                  .filter(
+                    (l) =>
+                      overviewAuditCategory === 'todos' ||
+                      l.category === overviewAuditCategory,
+                  )
+                  .sort((a, b) => b.createdAtTs - a.createdAtTs)
+                  .slice(0, 5);
+
+                if (recentFiltered.length === 0) {
+                  return (
+                    <p className="text-xs text-slate-500 py-5 text-center border border-dashed border-slate-200 rounded-lg bg-[#F8F9FA]">
+                      No hay eventos registrados para la categoría seleccionada.
+                    </p>
+                  );
+                }
+
+                return (
+                  <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                    {recentFiltered.map((log) => {
+                      const meta = AUDIT_CATEGORY_META[log.category];
+                      return (
+                        <div
+                          key={log.id}
+                          className="p-3 bg-[#F8F9FA] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[11px] font-bold ${meta.classes}`}
+                              >
+                                {meta.label}
+                              </span>
+                              <strong className="text-[#1D3557]">
+                                {log.actorName}
+                              </strong>
+                              <span className="text-slate-600">
+                                → {log.action}:{' '}
+                                <strong>{log.targetLabel}</strong>
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {log.detail}
+                            </p>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums">
+                            {log.createdAt}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          </section>
+        )}
+
+        {/* MÓDULO B: GESTIÓN MAESTRA DE COMERCIOS Y DIRECTORIO */}
+        {activeTab === 'comercios' && (
+          <section className="space-y-4">
+            {/* Control Antifraude: Cola de Comercios por Aprobar */}
+            <div className="bg-white border border-amber-300 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-base sm:text-lg font-bold text-[#1D3557] inline-flex items-center gap-2">
+                      <ShieldAlert
+                        className="w-5 h-5 text-amber-700 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Comercios por Aprobar</span>
+                    </h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold border tabular-nums ${
+                        pendingApprovalBusinesses.length > 0
+                          ? 'bg-amber-100 text-amber-950 border-amber-400'
+                          : 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                      }`}
+                    >
+                      {pendingApprovalBusinesses.length} pendiente
+                      {pendingApprovalBusinesses.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Todo comercio registrado desde la web entra como{' '}
+                    <strong>pendiente de aprobación</strong> y permanece oculto
+                    del directorio público hasta que Gerencia valide su WhatsApp
+                    e identidad.
+                  </p>
+                </div>
+              </div>
+
+              {pendingApprovalBusinesses.length === 0 ? (
+                <div className="rounded-lg bg-emerald-50/60 border border-[#1B4332]/20 px-4 py-3 text-xs font-semibold text-[#1B4332] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Sin registros web pendientes. Todos los comercios publicados
+                    en el directorio han sido validados.
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingApprovalBusinesses.map((pendingBiz) => {
+                    const pendingOwner = ownerMap.get(pendingBiz.ownerId);
+                    return (
+                      <article
+                        key={pendingBiz.id}
+                        className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-bold text-[#1D3557]">
+                              {pendingBiz.nombre}
+                            </h3>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-950 border border-amber-300">
+                              pendiente_aprobacion
+                            </span>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white text-slate-700 border border-slate-200">
+                              {pendingBiz.sector}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700">
+                            <strong>Dirección:</strong> {pendingBiz.direccion} ·{' '}
+                            <strong>WhatsApp:</strong>{' '}
+                            <span className="font-mono">
+                              {formatContactDisplay(pendingBiz.telefono)}
+                            </span>
+                            {pendingOwner && (
+                              <>
+                                {' '}
+                                · <strong>Titular:</strong>{' '}
+                                {pendingOwner.nombre} ({pendingOwner.email})
+                              </>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onValidateAndPublishPendingBusiness) {
+                                onValidateAndPublishPendingBusiness(
+                                  pendingBiz.id,
+                                );
+                              } else {
+                                onSetBusinessPublicStatus(
+                                  pendingBiz.id,
+                                  'activo',
+                                );
+                              }
+                              notify(
+                                `Comercio "${pendingBiz.nombre}" validado y publicado en el directorio público.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-bold transition-colors"
+                          >
+                            <CheckCircle2
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Validar y Publicar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onDiscardPendingBusiness) {
+                                onDiscardPendingBusiness(pendingBiz.id);
+                              } else {
+                                onRejectBusinessKyb?.(
+                                  pendingBiz.id,
+                                  'Descartado desde Comercios por Aprobar (Torre de Control).',
+                                );
+                              }
+                              notify(
+                                `Solicitud de "${pendingBiz.nombre}" descartada y bloqueada del directorio.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-rose-50 text-[#6B1724] border border-[#6B1724]/35 text-xs font-bold transition-colors"
+                          >
+                            <Trash2
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Descartar</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Gestión Maestra de Comercios (Control Total de Fotos y
+                    Planes)
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Cambia membresías en 1 clic sin pasarela, edita portadas,
+                    logos, productos y GPS o suspende locales al instante.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 self-start">
+                  {onImportBusinessesFromExcel && (
+                    <button
+                      type="button"
+                      onClick={() => setExcelModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Actualizar desde Excel (.xlsx)</span>
+                    </button>
+                  )}
+                  <span className="text-xs font-mono font-bold text-[#1B4332] bg-emerald-50 px-3 py-1.5 rounded-lg border border-[#1B4332]/20 tabular-nums">
+                    Mostrando {visibleBusinesses.length} de{' '}
+                    {filteredBusinesses.length} locales
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-6 relative">
+                  <Search
+                    className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={bizSearch}
+                    onChange={(e) => {
+                      setBizSearch(e.target.value);
+                      setBizLimit(25);
+                    }}
+                    placeholder="Buscar por nombre, categoría, sector, dirección o teléfono..."
+                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 text-sm bg-[#F8F9FA]"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    aria-label="Filtrar por plan"
+                    value={bizPlanFilter}
+                    onChange={(e) =>
+                      setBizPlanFilter(
+                        e.target.value as 'todos' | BusinessPlan,
+                      )
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="todos">Todos los planes</option>
+                    <option value="padrino">Plan Padrino</option>
+                    <option value="socio">Plan Socio</option>
+                    <option value="parcero">Plan Parcero</option>
+                    <option value="vecino">Plan Vecino</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    aria-label="Filtrar por estado público"
+                    value={bizStatusFilter}
+                    onChange={(e) =>
+                      setBizStatusFilter(
+                        e.target.value as 'todos' | BusinessPublicStatus,
+                      )
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="todos">Todos los estados</option>
+                    <option value="activo">Activos</option>
+                    <option value="pendiente_aprobacion">
+                      Pendientes de aprobación
+                    </option>
+                    <option value="suspendido">Suspendidos</option>
+                    <option value="oculto">Ocultos</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Barra de selección y Acciones en lote */}
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none text-xs sm:text-sm font-semibold text-[#1D3557]">
+                <input
+                  ref={selectAllBizRef}
+                  type="checkbox"
+                  checked={allVisibleBizSelected}
+                  onChange={toggleSelectAllVisibleBusinesses}
+                  aria-label="Seleccionar todos los comercios visibles"
+                  className="w-4 h-4 rounded border-slate-300 text-[#6B1724] focus:ring-[#6B1724]"
+                />
+                <span>
+                  Seleccionar todos los visibles ({visibleBusinesses.length})
+                </span>
+                {selectedBusinessIds.length > 0 && (
+                  <span className="font-mono text-xs font-bold text-[#6B1724] tabular-nums">
+                    · {selectedBusinessIds.length} seleccionado(s)
+                  </span>
+                )}
+              </label>
+
+              {selectedBusinessIds.length > 0 && (
+                <div
+                  role="region"
+                  aria-label="Acciones en lote para comercios"
+                  className="flex flex-wrap items-center gap-2 bg-[#F8F9FA] border border-slate-200 rounded-lg px-3 py-2"
+                >
+                  <span className="text-xs font-bold text-[#1D3557] mr-1">
+                    Acciones en lote:
+                  </span>
+
+                  <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2 py-1">
+                    <select
+                      aria-label="Plan para asignar en lote"
+                      value={bulkBizPlan}
+                      onChange={(e) =>
+                        setBulkBizPlan(e.target.value as BusinessPlan)
+                      }
+                      className="text-xs font-bold text-[#6B1724] bg-transparent focus:outline-none"
+                    >
+                      <option value="vecino">Plan Vecino</option>
+                      <option value="parcero">Plan Parcero</option>
+                      <option value="socio">Plan Socio</option>
+                      <option value="padrino">Plan Padrino</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={applyBulkBusinessPlan}
+                      className="px-2.5 py-1 rounded bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      Aplicar plan
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => applyBulkBusinessStatus('activo')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Activar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBulkBusinessStatus('suspendido')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    <PauseCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Suspender</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBulkBusinessStatus('oculto')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ocultar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBusinessIds([])}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    Deseleccionar
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
+              {visibleBusinesses.map((biz) => {
+                const publicStatus: BusinessPublicStatus =
+                  biz.publicStatus ?? 'activo';
+                const statusBadge = PUBLIC_STATUS_BADGE[publicStatus];
+                const stats = getBusinessAttentionStats(biz.id, ratings);
+                const isSelected = selectedBizSet.has(biz.id);
+                const metrics = businessMetrics[biz.id] ?? {
+                  visits: 0,
+                  whatsappClicks: 0,
+                };
+                const linkedOwner = ownerMap.get(biz.ownerId);
+                const sharedCount =
+                  ownerBusinessesMap.get(biz.ownerId)?.length ?? 0;
+                const bizCredKey = `biz:${biz.id}`;
+                const isBizCredOpen = !!openCredentialPanels[bizCredKey];
+                const bizWaHref = linkedOwner
+                  ? buildWhatsAppRecoveryHref(
+                      linkedOwner.telefono || biz.telefono,
+                      `Hola ${linkedOwner.nombre}, desde Soporte ATENNTO te compartimos las credenciales de "${biz.nombre}":\nUsuario: ${linkedOwner.email} / ${linkedOwner.telefono}\nContraseña: ${linkedOwner.password}`,
+                    )
+                  : null;
+
+                return (
+                  <div
+                    key={biz.id}
+                    className={`p-4 sm:p-5 space-y-3 transition-colors ${
+                      isSelected ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                        <label className="pt-1 shrink-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectBusiness(biz.id)}
+                            aria-label={`Seleccionar ${biz.nombre}`}
+                            className="w-4 h-4 rounded border-slate-300 text-[#6B1724] focus:ring-[#6B1724]"
+                          />
+                        </label>
+
+                        <div className="w-16 h-16 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                          <ResilientImage
+                            src={biz.logo || biz.foto}
+                            alt={biz.nombre}
+                            className="w-full h-full object-cover"
+                            fallbackLabel={biz.nombre}
+                          />
+                        </div>
+
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-base font-bold text-[#1D3557] truncate">
+                              {biz.nombre}
+                            </h3>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded border ${statusBadge.classes}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                            {stats.averagePct !== null && (
+                              <span className="text-[11px] font-mono font-bold text-[#1D3557] bg-slate-100 px-2 py-0.5 rounded">
+                                {stats.averagePct}% COCO ({stats.count})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600">
+                            <strong>{biz.sector}</strong>
+                            {biz.categoria ? ` · ${biz.categoria}` : ''} ·{' '}
+                            {biz.direccion}
+                          </p>
+                          <p className="text-xs font-mono text-slate-500 tabular-nums">
+                            Tel: {formatContactDisplay(biz.telefono)} · Visitas:{' '}
+                            {metrics.visits} · WA: {metrics.whatsappClicks} ·
+                            Productos: {biz.catalog?.length ?? 0}
+                          </p>
+                          <p className="text-[11px] text-slate-600 flex flex-wrap items-center gap-1.5">
+                            <KeyRound
+                              className="w-3 h-3 text-[#6B1724]"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              Dueño:{' '}
+                              <strong className="font-mono text-[#1D3557]">
+                                {linkedOwner?.email ?? 'Sin cuenta asignada'}
+                              </strong>
+                            </span>
+                            {linkedOwner && (
+                              <span
+                                className={
+                                  sharedCount > 1
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-[#1B4332] font-semibold'
+                                }
+                              >
+                                ·{' '}
+                                {sharedCount > 1
+                                  ? `compartido (${sharedCount} locales)`
+                                  : 'clave propia'}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Controles en 1 clic */}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 bg-[#F8F9FA] border border-slate-200 rounded-lg px-2.5 py-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            Plan:
+                          </span>
+                          <select
+                            aria-label={`Cambiar plan de ${biz.nombre}`}
+                            value={biz.plan}
+                            onChange={(e) => {
+                              const nextPlan = e.target.value as BusinessPlan;
+                              onForceBusinessPlan(biz.id, nextPlan);
+                              notify(
+                                `Membresía de "${biz.nombre}" cambiada a ${PLAN_LABELS[nextPlan]} sin cobro de pasarela.`,
+                              );
+                            }}
+                            className="text-xs font-bold text-[#6B1724] bg-transparent focus:outline-none cursor-pointer"
+                          >
+                            <option value="vecino">Vecino</option>
+                            <option value="parcero">Parcero</option>
+                            <option value="socio">Socio</option>
+                            <option value="padrino">Padrino</option>
+                          </select>
+                        </div>
+
+                        <div
+                          className="inline-flex rounded-lg border border-slate-200 overflow-hidden bg-white"
+                          role="group"
+                          aria-label={`Estado público de ${biz.nombre}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetBusinessPublicStatus(biz.id, 'activo');
+                              notify(`"${biz.nombre}" activado en el directorio.`);
+                            }}
+                            className={`px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                              publicStatus === 'activo'
+                                ? 'bg-[#1B4332] text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Activar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetBusinessPublicStatus(biz.id, 'suspendido');
+                              notify(
+                                `"${biz.nombre}" suspendido temporalmente.`,
+                              );
+                            }}
+                            className={`px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 border-l border-slate-200 transition-colors ${
+                              publicStatus === 'suspendido'
+                                ? 'bg-amber-600 text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <PauseCircle
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Suspender</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetBusinessPublicStatus(biz.id, 'oculto');
+                              notify(
+                                `"${biz.nombre}" ocultado del directorio público.`,
+                              );
+                            }}
+                            className={`px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 border-l border-slate-200 transition-colors ${
+                              publicStatus === 'oculto'
+                                ? 'bg-[#6B1724] text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Ocultar</span>
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenCredentialPanels((prev) => ({
+                              ...prev,
+                              [bizCredKey]: !prev[bizCredKey],
+                            }))
+                          }
+                          aria-expanded={isBizCredOpen}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold min-h-[34px] transition-colors ${
+                            isBizCredOpen
+                              ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                              : 'bg-white text-[#6B1724] border-[#6B1724]/30 hover:bg-rose-50'
+                          }`}
+                        >
+                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {isBizCredOpen
+                              ? 'Ocultar Credenciales'
+                              : 'Ver Credenciales'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalibratingBusinessId(biz.id);
+                            setActiveTab('mapa_gps');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1B4332]/35 bg-emerald-50 hover:bg-emerald-100 text-[#1B4332] text-xs font-semibold min-h-[34px]"
+                        >
+                          <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Ubicar en mapa</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openAdminEditor(biz)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold min-h-[34px]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Editar Todo como Superadmin</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onPreviewBusiness(biz.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-[#1D3557] hover:bg-slate-100 min-h-[34px]"
+                        >
+                          <span>Ver local</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {isBizCredOpen && (
+                      <div className="bg-[#F8F9FA] border border-[#1D3557]/20 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                        {linkedOwner ? (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 flex-1">
+                              <div>
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Titular / Dueño
+                                </p>
+                                <p className="font-bold text-[#1D3557]">
+                                  {linkedOwner.nombre}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Usuario / Correo
+                                </p>
+                                <p className="font-mono font-semibold text-[#1D3557] break-all">
+                                  {linkedOwner.email}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Teléfono de ingreso
+                                </p>
+                                <p className="font-mono font-semibold text-[#1D3557]">
+                                  {linkedOwner.telefono}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Contraseña almacenada
+                                </p>
+                                <p className="font-mono font-bold text-[#6B1724] bg-white border border-slate-200 rounded px-2 py-0.5 inline-block mt-0.5">
+                                  {linkedOwner.password}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyToClipboard(
+                                    `Comercio: ${biz.nombre}\nDueño: ${linkedOwner.nombre}\nUsuario: ${linkedOwner.email} / ${linkedOwner.telefono}\nContraseña: ${linkedOwner.password}`,
+                                    `Credenciales de "${biz.nombre}" copiadas al portapapeles.`,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                              >
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Copiar</span>
+                              </button>
+                              {bizWaHref && (
+                                <a
+                                  href={bizWaHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#1B4332]/30 bg-emerald-50 hover:bg-emerald-100 font-semibold text-[#1B4332]"
+                                >
+                                  <MessageCircle
+                                    className="w-3.5 h-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Enviar por WhatsApp</span>
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openAdminEditor(biz)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Cambiar o crear clave propia</span>
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                            <span className="text-slate-600">
+                              Este comercio aún no tiene cuenta de dueño asignada.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openAdminEditor(biz)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#6B1724] text-white font-semibold"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Asignar credenciales ahora</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {visibleBusinesses.length < filteredBusinesses.length && (
+                <div className="p-4 text-center bg-[#F8F9FA]">
+                  <button
+                    type="button"
+                    onClick={() => setBizLimit((prev) => prev + 25)}
+                    className="px-5 py-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557]"
+                  >
+                    Cargar 25 comercios más (
+                    {filteredBusinesses.length - visibleBusinesses.length}{' '}
+                    restantes)
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* MÓDULO C: GESTIÓN DE MANDADEROS Y USUARIOS COMPRADORES */}
+        {activeTab === 'mandaderos' && (
+          <section className="space-y-6">
+            {/* Centro unificado de descarga de todos los usuarios y claves */}
+            <div className="bg-white border border-[#1D3557]/20 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <KeyRound
+                    className="w-4 h-4 text-[#6B1724]"
+                    aria-hidden="true"
+                  />
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#1D3557]">
+                    Documento Maestro de Comercios, Usuarios y Claves (
+                    {1 + owners.length + couriers.length + buyers.length}{' '}
+                    perfiles)
+                  </h2>
+                </div>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Descarga el listado completo con datos del comercio (sector,
+                  categoría, plan, dirección, WhatsApp), usuario y contraseña
+                  individual:{' '}
+                  <strong className="text-[#1D3557] tabular-nums">
+                    {businesses.length} Comercios reales ({owners.length}{' '}
+                    cuentas) · {couriers.length} Mandaderos · {buyers.length}{' '}
+                    Compradores · 1 Superadmin
+                  </strong>
+                  .
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {adminAuth && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('seguridad_torre')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
+                  >
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      Gestión de Perfiles Administrativos (
+                      {adminAuth.perfilesAdmin.length})
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleDownloadAllCredentials('PDF')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
+                >
+                  <FileText className="w-4 h-4" aria-hidden="true" />
+                  <span>Descargar Documento PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadAllCredentials('CSV')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
+                >
+                  <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                  <span>Descargar Excel / CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Submódulo Mandaderos */}
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                  1. Gestión y Validación de Mandaderos Rurales ({couriers.length})
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Verifica cuentas, valida el medio de transporte autorizado (a
+                  pie, cicla, moto, motocarro, bestia, etc.) o desactiva
+                  transportadores con mal desempeño.
+                </p>
+              </div>
+
+              {/* Barra de selección y Acciones en lote para Mandaderos */}
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2.5 cursor-pointer select-none text-xs sm:text-sm font-semibold text-[#1D3557]">
+                  <input
+                    ref={selectAllCouriersRef}
+                    type="checkbox"
+                    checked={allCouriersSelected}
+                    onChange={toggleSelectAllCouriers}
+                    aria-label="Seleccionar todos los mandaderos"
+                    className="w-4 h-4 rounded border-slate-300 text-[#1B4332] focus:ring-[#1B4332]"
+                  />
+                  <span>Seleccionar todos ({couriers.length})</span>
+                  {selectedCourierIds.length > 0 && (
+                    <span className="font-mono text-xs font-bold text-[#1B4332] tabular-nums">
+                      · {selectedCourierIds.length} seleccionado(s)
+                    </span>
+                  )}
+                </label>
+
+                {selectedCourierIds.length > 0 && (
+                  <div
+                    role="region"
+                    aria-label="Acciones en lote para mandaderos"
+                    className="flex flex-wrap items-center gap-2 bg-[#F8F9FA] border border-slate-200 rounded-lg px-3 py-2"
+                  >
+                    <span className="text-xs font-bold text-[#1D3557] mr-1">
+                      Acciones en lote:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={applyBulkApproveCouriers}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Aprobar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={applyBulkVerifyCouriers}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Verificar docs y banco</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyBulkToggleCourierStatus(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#1B4332]/30 bg-white text-[#1B4332] hover:bg-emerald-50 text-xs font-semibold whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Activar en red</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyBulkToggleCourierStatus(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      <UserX className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Desactivar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCourierIds([])}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      Deseleccionar
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {couriers.map((courier) => {
+                  const modStatus = courier.status ?? 'aprobado';
+                  const transport =
+                    TRANSPORT_MODES.find(
+                      (t) => t.id === courier.transportMode,
+                    ) ?? TRANSPORT_MODES[3];
+                  const isSelected = selectedCourierSet.has(courier.id);
+
+                  return (
+                    <article
+                      key={courier.id}
+                      className={`bg-white border rounded-xl p-5 space-y-4 transition-colors ${
+                        isSelected
+                          ? 'border-[#1B4332] ring-1 ring-[#1B4332]/30'
+                          : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <label className="pt-1 shrink-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectCourier(courier.id)}
+                              aria-label={`Seleccionar mandadero ${courier.nombre}`}
+                              className="w-4 h-4 rounded border-slate-300 text-[#1B4332] focus:ring-[#1B4332]"
+                            />
+                          </label>
+
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-display text-base font-bold text-[#1D3557]">
+                                {courier.nombre}
+                              </h3>
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                                  modStatus === 'aprobado'
+                                    ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                                    : modStatus === 'pendiente'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                      : 'bg-rose-50 text-[#6B1724] border-[#6B1724]/30'
+                                }`}
+                              >
+                                {modStatus === 'aprobado'
+                                  ? 'Aprobado'
+                                  : modStatus === 'pendiente'
+                                    ? 'Pendiente de aprobación'
+                                    : 'Desactivado de la red'}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-600">
+                                {courier.inService
+                                  ? 'En servicio'
+                                  : 'Fuera de servicio'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600">
+                              {courier.email} · WhatsApp: {courier.telefono}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F8F9FA] border border-slate-200 text-xs font-bold text-[#1D3557]">
+                            <span aria-hidden="true">{transport.emoji}</span>
+                            <span>{transport.label}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Validador de medio de transporte */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8F9FA] rounded-lg px-3.5 py-2.5 border border-slate-200 text-xs">
+                        <span className="font-bold text-[#1D3557]">
+                          Medio de transporte validado:
+                        </span>
+                        <select
+                          aria-label={`Validar transporte de ${courier.nombre}`}
+                          value={courier.transportMode}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as TransportModeId;
+                            onUpdateCourierTransport?.(courier.id, nextMode);
+                            const modeObj = TRANSPORT_MODES.find(
+                              (m) => m.id === nextMode,
+                            );
+                            notify(
+                              `Transporte de "${courier.nombre}" validado como ${modeObj?.label ?? nextMode}.`,
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white font-semibold text-[#1D3557]"
+                        >
+                          {TRANSPORT_MODES.map((tm) => (
+                            <option key={tm.id} value={tm.id}>
+                              {tm.emoji} {tm.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-[#F8F9FA] rounded-lg p-3.5 border border-slate-200">
+                        <div>
+                          <p className="font-bold text-[#1D3557] mb-1">
+                            Zonas de cobertura:
+                          </p>
+                          <p className="text-slate-600">
+                            {courier.coverageZones.join(' · ') || 'Sin zonas'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="font-bold text-[#1D3557] mb-1">
+                            Cuenta bancaria / Billetera:
+                          </p>
+                          {courier.payoutAccount ? (
+                            <p className="text-slate-600">
+                              {courier.payoutAccount.bank} ·{' '}
+                              {courier.payoutAccount.accountNumber} (C.C.{' '}
+                              {courier.payoutAccount.documentId || 'N/D'})
+                            </p>
+                          ) : (
+                            <p className="text-amber-700 font-medium">
+                              Sin cuenta registrada aún
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Credenciales y recuperación de contraseña del mandadero */}
+                      {(() => {
+                        const keyId = `courier:${courier.id}`;
+                        const isPanelOpen = !!openCredentialPanels[keyId];
+                        const isRevealed =
+                          revealedPasswords[keyId] ?? isPanelOpen;
+                        const draft = courierDrafts[courier.id] ?? {
+                          email: courier.email,
+                          telefono: courier.telefono,
+                          password: courier.password,
+                        };
+                        const waHref = buildWhatsAppRecoveryHref(
+                          draft.telefono,
+                          `Hola ${courier.nombre}, desde Torre de Control ATENNTO te compartimos tus credenciales de ingreso como Mandadero Rural:\nUsuario: ${draft.email} (o WhatsApp ${draft.telefono})\nContraseña: ${draft.password}`,
+                        );
+
+                        return (
+                          <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3.5 space-y-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-[#1D3557] inline-flex items-center gap-1.5">
+                                <KeyRound
+                                  className="w-3.5 h-3.5 text-[#6B1724]"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  Credenciales de Mandadero ({draft.email})
+                                </span>
+                              </span>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextOpen = !isPanelOpen;
+                                    setOpenCredentialPanels((prev) => ({
+                                      ...prev,
+                                      [keyId]: nextOpen,
+                                    }));
+                                    if (nextOpen) {
+                                      setRevealedPasswords((prev) => ({
+                                        ...prev,
+                                        [keyId]: true,
+                                      }));
+                                    }
+                                  }}
+                                  aria-expanded={isPanelOpen}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                                    isPanelOpen
+                                      ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                                      : 'bg-white text-[#6B1724] border-[#6B1724]/30 hover:bg-rose-50'
+                                  }`}
+                                >
+                                  <KeyRound
+                                    className="w-3 h-3"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {isPanelOpen
+                                      ? 'Ocultar Credenciales'
+                                      : 'Ver Credenciales'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyToClipboard(
+                                      `Mandadero: ${courier.nombre}\nUsuario: ${draft.email} / ${draft.telefono}\nContraseña: ${draft.password}`,
+                                      `Credenciales de "${courier.nombre}" copiadas.`,
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#1D3557]"
+                                >
+                                  <Copy
+                                    className="w-3 h-3"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Copiar</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {isPanelOpen && (
+                              <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] text-slate-600">
+                                    Contraseña almacenada:{' '}
+                                    <strong className="font-mono text-[#6B1724]">
+                                      {draft.password}
+                                    </strong>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRevealPassword(keyId)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D3557] hover:underline"
+                                  >
+                                    {isRevealed ? (
+                                      <EyeOff
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <Eye
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span>
+                                      {isRevealed ? 'Ocultar' : 'Mostrar'}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <input
+                                    type="text"
+                                    aria-label={`Correo de ${courier.nombre}`}
+                                    value={draft.email}
+                                    onChange={(e) =>
+                                      setCourierDrafts((prev) => ({
+                                        ...prev,
+                                        [courier.id]: {
+                                          ...draft,
+                                          email: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="Correo"
+                                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs"
+                                  />
+                                  <input
+                                    type="text"
+                                    aria-label={`Teléfono de ${courier.nombre}`}
+                                    value={draft.telefono}
+                                    onChange={(e) =>
+                                      setCourierDrafts((prev) => ({
+                                        ...prev,
+                                        [courier.id]: {
+                                          ...draft,
+                                          telefono: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="WhatsApp"
+                                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs"
+                                  />
+                                  <input
+                                    type={isRevealed ? 'text' : 'password'}
+                                    aria-label={`Contraseña de ${courier.nombre}`}
+                                    value={draft.password}
+                                    onChange={(e) =>
+                                      setCourierDrafts((prev) => ({
+                                        ...prev,
+                                        [courier.id]: {
+                                          ...draft,
+                                          password: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="Contraseña"
+                                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs font-bold text-[#6B1724]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextPass =
+                                        generateReadablePassword('Ruta');
+                                      setRevealedPasswords((prev) => ({
+                                        ...prev,
+                                        [keyId]: true,
+                                      }));
+                                      setCourierDrafts((prev) => ({
+                                        ...prev,
+                                        [courier.id]: {
+                                          ...draft,
+                                          password: nextPass,
+                                        },
+                                      }));
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                                  >
+                                    <Sparkles
+                                      className="w-3 h-3 text-[#6B1724]"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Generar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!draft.password.trim()) return;
+                                      onAdminUpdateCourierCredentials?.(
+                                        courier.id,
+                                        {
+                                          email:
+                                            draft.email.trim() || courier.email,
+                                          telefono:
+                                            draft.telefono.trim() ||
+                                            courier.telefono,
+                                          password: draft.password.trim(),
+                                        },
+                                      );
+                                      notify(
+                                        `Credenciales de mandadero "${courier.nombre}" actualizadas.`,
+                                      );
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
+                                  >
+                                    Guardar clave
+                                  </button>
+                                  {waHref && (
+                                    <a
+                                      href={waHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#1B4332]/30 bg-emerald-50 hover:bg-emerald-100 font-semibold text-[#1B4332]"
+                                    >
+                                      <MessageCircle
+                                        className="w-3 h-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Enviar por WhatsApp</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className={`px-2.5 py-1 rounded-md font-semibold border ${
+                            courier.docsVerified
+                              ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          {courier.docsVerified
+                            ? '✓ Documentos verificados'
+                            : 'Documentos sin verificar'}
+                        </span>
+                        <span
+                          className={`px-2.5 py-1 rounded-md font-semibold border ${
+                            courier.bankVerified
+                              ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          {courier.bankVerified
+                            ? '✓ Cuenta bancaria verificada'
+                            : 'Cuenta sin verificar'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {modStatus !== 'aprobado' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onApproveCourier(courier.id);
+                              notify(
+                                `Mandadero "${courier.nombre}" aprobado para operar en Aquí Fue Logística.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold min-h-[38px]"
+                          >
+                            <UserCheck className="w-4 h-4" aria-hidden="true" />
+                            <span>Aprobar mandadero</span>
+                          </button>
+                        )}
+
+                        {(!courier.docsVerified || !courier.bankVerified) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onVerifyCourierDocsAndBank(courier.id);
+                              notify(
+                                `Documentos y cuenta bancaria de "${courier.nombre}" verificados.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold min-h-[38px]"
+                          >
+                            <ShieldCheck
+                              className="w-4 h-4"
+                              aria-hidden="true"
+                            />
+                            <span>Verificar documentos y banco</span>
+                          </button>
+                        )}
+
+                        {modStatus !== 'desactivado' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onToggleCourierNetworkStatus(courier.id, false);
+                              notify(
+                                `Mandadero "${courier.nombre}" desactivado de la red.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#6B1724]/30 text-[#6B1724] hover:bg-rose-50 text-xs font-semibold min-h-[38px]"
+                          >
+                            <UserX className="w-4 h-4" aria-hidden="true" />
+                            <span>Desactivar de la red</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onToggleCourierNetworkStatus(courier.id, true);
+                              notify(
+                                `Mandadero "${courier.nombre}" reactivado en la red.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#1B4332]/30 text-[#1B4332] hover:bg-emerald-50 text-xs font-semibold min-h-[38px]"
+                          >
+                            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                            <span>Reactivar mandadero</span>
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Submódulo Compradores con Historial de Pedidos */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    2. Usuarios Compradores e Historial de Pedidos (
+                    {buyers.length})
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Consulta vecinos registrados en el Carriel, su vereda de
+                    entrega y las compras realizadas.
+                  </p>
+                </div>
+
+                <div className="relative w-full sm:w-72">
+                  <Search
+                    className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={buyerSearch}
+                    onChange={(e) => setBuyerSearch(e.target.value)}
+                    placeholder="Buscar comprador o vereda..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm bg-[#F8F9FA]"
+                  />
+                </div>
+              </div>
+
+              {filteredBuyers.length === 0 ? (
+                <p className="text-xs sm:text-sm text-slate-500 py-6 text-center">
+                  No se encontraron compradores con ese criterio.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                  {filteredBuyers.map((buyer) => {
+                    const buyerPhoneDigits = buyer.whatsapp.replace(/\D/g, '');
+                    const buyerOrders = orders.filter(
+                      (o) =>
+                        o.buyerId === buyer.id ||
+                        o.customerPhone.replace(/\D/g, '') === buyerPhoneDigits,
+                    );
+                    const totalSpent = buyerOrders.reduce(
+                      (acc, o) => acc + o.totalAmount,
+                      0,
+                    );
+                    const isExpanded = expandedBuyerId === buyer.id;
+
+                    return (
+                      <div key={buyer.id} className="p-4 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <h3 className="font-display text-sm sm:text-base font-bold text-[#1D3557]">
+                              {buyer.nombre}
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              WhatsApp: {formatContactDisplay(buyer.whatsapp)}
+                              {buyer.email ? ` · ${buyer.email}` : ''} ·{' '}
+                              <strong>{buyer.vereda}</strong>
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              Dirección: {buyer.direccion}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 shrink-0">
+                            <div className="text-left sm:text-right text-xs font-mono tabular-nums">
+                              <p className="font-bold text-[#1D3557]">
+                                {buyerOrders.length} pedido(s)
+                              </p>
+                              <p className="text-[#1B4332] font-semibold">
+                                {formatCop(totalSpent)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBuyerId(isExpanded ? null : buyer.id)
+                              }
+                              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-[#F8F9FA] hover:bg-slate-100 text-xs font-semibold text-[#1D3557]"
+                            >
+                              {isExpanded
+                                ? 'Ocultar historial'
+                                : 'Ver historial'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {(() => {
+                          const keyId = `buyer:${buyer.id}`;
+                          const isPanelOpen = !!openCredentialPanels[keyId];
+                          const isRevealed =
+                            revealedPasswords[keyId] ?? isPanelOpen;
+                          const draft = buyerDrafts[buyer.id] ?? {
+                            email: buyer.email ?? '',
+                            whatsapp: buyer.whatsapp,
+                            password: buyer.password,
+                          };
+                          const waHref = buildWhatsAppRecoveryHref(
+                            draft.whatsapp,
+                            `Hola ${buyer.nombre}, desde Soporte ATENNTO te compartimos tus datos de acceso como Comprador:\nUsuario: ${draft.email || draft.whatsapp}\nContraseña: ${draft.password}`,
+                          );
+
+                          return (
+                            <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-[#1D3557] inline-flex items-center gap-1.5">
+                                  <KeyRound
+                                    className="w-3.5 h-3.5 text-[#6B1724]"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    Credenciales de acceso (
+                                    {draft.email || draft.whatsapp})
+                                  </span>
+                                </span>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextOpen = !isPanelOpen;
+                                      setOpenCredentialPanels((prev) => ({
+                                        ...prev,
+                                        [keyId]: nextOpen,
+                                      }));
+                                      if (nextOpen) {
+                                        setRevealedPasswords((prev) => ({
+                                          ...prev,
+                                          [keyId]: true,
+                                        }));
+                                      }
+                                    }}
+                                    aria-expanded={isPanelOpen}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                                      isPanelOpen
+                                        ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                                        : 'bg-white text-[#6B1724] border-[#6B1724]/30 hover:bg-rose-50'
+                                    }`}
+                                  >
+                                    <KeyRound
+                                      className="w-3 h-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {isPanelOpen
+                                        ? 'Ocultar Credenciales'
+                                        : 'Ver Credenciales'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyToClipboard(
+                                        `Comprador: ${buyer.nombre}\nUsuario: ${draft.email || draft.whatsapp}\nContraseña: ${draft.password}`,
+                                        `Credenciales de "${buyer.nombre}" copiadas.`,
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#1D3557]"
+                                  >
+                                    <Copy
+                                      className="w-3 h-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Copiar</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isPanelOpen && (
+                                <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] text-slate-600">
+                                      Contraseña almacenada:{' '}
+                                      <strong className="font-mono text-[#6B1724]">
+                                        {draft.password}
+                                      </strong>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        toggleRevealPassword(keyId)
+                                      }
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D3557] hover:underline"
+                                    >
+                                      {isRevealed ? (
+                                        <EyeOff
+                                          className="w-3.5 h-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <Eye
+                                          className="w-3.5 h-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>
+                                        {isRevealed ? 'Ocultar' : 'Mostrar'}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                    <input
+                                      type="text"
+                                      aria-label={`Correo de ${buyer.nombre}`}
+                                      value={draft.email}
+                                      onChange={(e) =>
+                                        setBuyerDrafts((prev) => ({
+                                          ...prev,
+                                          [buyer.id]: {
+                                            ...draft,
+                                            email: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                      placeholder="Correo (opcional)"
+                                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      aria-label={`WhatsApp de ${buyer.nombre}`}
+                                      value={draft.whatsapp}
+                                      onChange={(e) =>
+                                        setBuyerDrafts((prev) => ({
+                                          ...prev,
+                                          [buyer.id]: {
+                                            ...draft,
+                                            whatsapp: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                      placeholder="WhatsApp"
+                                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs"
+                                    />
+                                    <input
+                                      type={isRevealed ? 'text' : 'password'}
+                                      aria-label={`Contraseña de ${buyer.nombre}`}
+                                      value={draft.password}
+                                      onChange={(e) =>
+                                        setBuyerDrafts((prev) => ({
+                                          ...prev,
+                                          [buyer.id]: {
+                                            ...draft,
+                                            password: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                      placeholder="Contraseña"
+                                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs font-bold text-[#6B1724]"
+                                    />
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextPass =
+                                          generateReadablePassword('Vecino');
+                                        setRevealedPasswords((prev) => ({
+                                          ...prev,
+                                          [keyId]: true,
+                                        }));
+                                        setBuyerDrafts((prev) => ({
+                                          ...prev,
+                                          [buyer.id]: {
+                                            ...draft,
+                                            password: nextPass,
+                                          },
+                                        }));
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                                    >
+                                      <Sparkles
+                                        className="w-3 h-3 text-[#6B1724]"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Generar</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!draft.password.trim()) return;
+                                        onAdminUpdateBuyerCredentials?.(
+                                          buyer.id,
+                                          {
+                                            email:
+                                              draft.email.trim() || undefined,
+                                            whatsapp:
+                                              draft.whatsapp.trim() ||
+                                              buyer.whatsapp,
+                                            password: draft.password.trim(),
+                                          },
+                                        );
+                                        notify(
+                                          `Contraseña del comprador "${buyer.nombre}" actualizada.`,
+                                        );
+                                      }}
+                                      className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
+                                    >
+                                      Guardar clave
+                                    </button>
+                                    {waHref && (
+                                      <a
+                                        href={waHref}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#1B4332]/30 bg-emerald-50 hover:bg-emerald-100 font-semibold text-[#1B4332]"
+                                      >
+                                        <MessageCircle
+                                          className="w-3 h-3"
+                                          aria-hidden="true"
+                                        />
+                                        <span>Enviar por WhatsApp</span>
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {isExpanded && (
+                          <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3 space-y-2">
+                            {buyerOrders.length === 0 ? (
+                              <p className="text-xs text-slate-500">
+                                Este comprador aún no registra órdenes en el
+                                sistema.
+                              </p>
+                            ) : (
+                              buyerOrders.map((ord) => {
+                                const biz = businesses.find(
+                                  (b) => b.id === ord.businessId,
+                                );
+                                return (
+                                  <div
+                                    key={ord.id}
+                                    className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                                  >
+                                    <div>
+                                      <span className="font-mono font-bold text-[#1D3557]">
+                                        {ord.code}
+                                      </span>{' '}
+                                      · <strong>{biz?.nombre ?? 'Local'}</strong>{' '}
+                                      · {ord.itemName} (x{ord.quantity})
+                                      <p className="text-[11px] text-slate-500">
+                                        {ord.createdAt} · Estado: {ord.status} ·{' '}
+                                        {ord.paidOnDelivery ||
+                                        ord.status === 'Entregado'
+                                          ? 'Entregado y Pagado'
+                                          : 'Pago en puerta'}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="font-mono font-bold text-[#1B4332] tabular-nums">
+                                        {formatCop(ord.totalAmount)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onInspectOrderTracker(ord.id)
+                                        }
+                                        className="px-2.5 py-1 rounded border border-slate-300 text-[11px] font-semibold text-[#1D3557] hover:bg-slate-100"
+                                      >
+                                        Rastrear
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Submódulo 3: Cuentas de Comerciantes, Recuperación y Despliegue de Lanzamiento */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    3. Cuentas de Comerciantes, Recuperación y Lanzamiento (
+                    {owners.length})
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Consulta, restablece o entrega contraseñas a comerciantes
+                    para soporte o despliegue inicial de los comercios
+                    precargados en Cisneros.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {sharedBusinessesCount > 0 && onAdminGenerateLaunchOwners && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const created = onAdminGenerateLaunchOwners();
+                        setOwnerLimit((prev) => Math.max(prev, 50));
+                        notify(
+                          `Se generaron ${created} accesos individuales con contraseña única para los comercios precargados listos para entregar en lanzamiento.`,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold min-h-[38px]"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        Generar accesos individuales de lanzamiento (
+                        {sharedBusinessesCount} locales)
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const header =
+                        'Local(es);Titular;Correo_Acceso;Telefono;Contrasena';
+                      const lines = filteredOwners.map((owner) => {
+                        const linked = (
+                          ownerBusinessesMap.get(owner.id) ?? []
+                        )
+                          .map((b) => b.nombre)
+                          .join(' | ');
+                        return `${linked || 'Sin local'};${owner.nombre};${owner.email};${owner.telefono};${owner.password}`;
+                      });
+                      copyToClipboard(
+                        [header, ...lines].join('\n'),
+                        `Listado CSV con ${filteredOwners.length} cuenta(s) de comerciantes copiado al portapapeles.`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-[#F8F9FA] hover:bg-slate-100 text-xs font-semibold text-[#1D3557] min-h-[38px]"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copiar listado CSV de claves</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative flex-1">
+                  <Search
+                    className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={ownerSearch}
+                    onChange={(e) => {
+                      setOwnerSearch(e.target.value);
+                      setOwnerLimit(20);
+                    }}
+                    placeholder="Buscar por nombre del local, titular, correo o teléfono..."
+                    className="w-full pl-10 pr-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm bg-[#F8F9FA]"
+                  />
+                </div>
+                <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                  Mostrando {visibleOwners.length} de {filteredOwners.length}{' '}
+                  cuenta(s)
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                {visibleOwners.map((owner) => {
+                  const linkedBusinesses =
+                    ownerBusinessesMap.get(owner.id) ?? [];
+                  const keyId = `owner:${owner.id}`;
+                  const isPanelOpen = !!openCredentialPanels[keyId];
+                  const isRevealed = revealedPasswords[keyId] ?? isPanelOpen;
+                  const draft = ownerDrafts[owner.id] ?? {
+                    nombre: owner.nombre,
+                    email: owner.email,
+                    telefono: owner.telefono,
+                    password: owner.password,
+                  };
+                  const previewBizNames = linkedBusinesses
+                    .slice(0, 3)
+                    .map((b) => b.nombre)
+                    .join(', ');
+                  const extraBizCount = Math.max(0, linkedBusinesses.length - 3);
+                  const waHref = buildWhatsAppRecoveryHref(
+                    draft.telefono,
+                    `Hola ${draft.nombre}, bienvenido a ATENNTO Cisneros. Tus credenciales para administrar ${linkedBusinesses[0]?.nombre || 'tu negocio'} son:\nCorreo o teléfono: ${draft.email}\nContraseña: ${draft.password}`,
+                  );
+
+                  return (
+                    <div key={owner.id} className="p-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-sm sm:text-base font-bold text-[#1D3557]">
+                              {owner.nombre}
+                            </h3>
+                            <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-[#1D3557] border border-slate-200 tabular-nums">
+                              {linkedBusinesses.length} local(es)
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-600">
+                              {draft.email} · {draft.telefono}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 truncate">
+                            {linkedBusinesses.length > 0
+                              ? `${previewBizNames}${extraBizCount > 0 ? ` y ${extraBizCount} más` : ''}`
+                              : 'Sin locales asignados'}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOpen = !isPanelOpen;
+                              setOpenCredentialPanels((prev) => ({
+                                ...prev,
+                                [keyId]: nextOpen,
+                              }));
+                              if (nextOpen) {
+                                setRevealedPasswords((prev) => ({
+                                  ...prev,
+                                  [keyId]: true,
+                                }));
+                              }
+                            }}
+                            aria-expanded={isPanelOpen}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                              isPanelOpen
+                                ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                                : 'bg-white text-[#6B1724] border-[#6B1724]/30 hover:bg-rose-50'
+                            }`}
+                          >
+                            <KeyRound
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isPanelOpen
+                                ? 'Ocultar Credenciales'
+                                : 'Ver Credenciales'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyToClipboard(
+                                `Comercio(s): ${previewBizNames || owner.nombre}\nUsuario: ${draft.email} / ${draft.telefono}\nContraseña: ${draft.password}`,
+                                `Credenciales de "${owner.nombre}" copiadas.`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-[#1D3557]"
+                          >
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Copiar</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isPanelOpen && (
+                        <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-slate-600">
+                              Contraseña almacenada:{' '}
+                              <strong className="font-mono text-[#6B1724] bg-white border border-slate-200 rounded px-2 py-0.5">
+                                {draft.password}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleRevealPassword(keyId)}
+                              className="inline-flex items-center gap-1 font-semibold text-[#1D3557] hover:underline"
+                            >
+                              {isRevealed ? (
+                                <EyeOff
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Eye
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>
+                                {isRevealed ? 'Ocultar clave' : 'Ver clave'}
+                              </span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                            <input
+                              type="text"
+                              aria-label={`Nombre del titular ${owner.nombre}`}
+                              value={draft.nombre}
+                              onChange={(e) =>
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: {
+                                    ...draft,
+                                    nombre: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Titular"
+                              className="px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                            />
+                            <input
+                              type="text"
+                              aria-label={`Correo de ${owner.nombre}`}
+                              value={draft.email}
+                              onChange={(e) =>
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: {
+                                    ...draft,
+                                    email: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Correo de ingreso"
+                              className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono"
+                            />
+                            <input
+                              type="text"
+                              aria-label={`Teléfono de ${owner.nombre}`}
+                              value={draft.telefono}
+                              onChange={(e) =>
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: {
+                                    ...draft,
+                                    telefono: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Teléfono"
+                              className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono"
+                            />
+                            <input
+                              type={isRevealed ? 'text' : 'password'}
+                              aria-label={`Contraseña de ${owner.nombre}`}
+                              value={draft.password}
+                              onChange={(e) =>
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: {
+                                    ...draft,
+                                    password: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Contraseña"
+                              className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono font-bold text-[#6B1724]"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextPass =
+                                  generateReadablePassword('Cisneros');
+                                setRevealedPasswords((prev) => ({
+                                  ...prev,
+                                  [keyId]: true,
+                                }));
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: { ...draft, password: nextPass },
+                                }));
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                            >
+                              <Sparkles
+                                className="w-3 h-3 text-[#6B1724]"
+                                aria-hidden="true"
+                              />
+                              <span>Generar clave</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (
+                                  !draft.email.trim() ||
+                                  !draft.password.trim()
+                                ) {
+                                  return;
+                                }
+                                onAdminUpdateOwner?.({
+                                  ...owner,
+                                  nombre: draft.nombre.trim() || owner.nombre,
+                                  email: draft.email.trim(),
+                                  telefono:
+                                    draft.telefono.trim() || owner.telefono,
+                                  password: draft.password.trim(),
+                                });
+                                notify(
+                                  `Credenciales de "${draft.email.trim()}" guardadas.`,
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
+                            >
+                              Guardar cambios
+                            </button>
+                            {waHref && (
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#1B4332]/30 bg-emerald-50 hover:bg-emerald-100 font-semibold text-[#1B4332]"
+                              >
+                                <MessageCircle
+                                  className="w-3 h-3"
+                                  aria-hidden="true"
+                                />
+                                <span>Enviar por WhatsApp</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {visibleOwners.length < filteredOwners.length && (
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setOwnerLimit((prev) => prev + 25)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 bg-[#F8F9FA] hover:bg-slate-100 text-xs font-semibold text-[#1D3557]"
+                  >
+                    Cargar 25 cuentas más (
+                    {filteredOwners.length - visibleOwners.length} restantes)
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* MÓDULO D: DESPACHOS INTELIGENTES, VOLUMEN COMERCIAL Y CONEXIÓN TECNOLÓGICA */}
+        {activeTab === 'finanzas' && (
+          <section className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                <p className="text-xs font-semibold text-[#1D3557]">
+                  Volumen Comercial en Cisneros
+                </p>
+                <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
+                  {formatCop(financialSummary.totalCommercialVolume)}
+                </p>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  Locales: {formatCop(financialSummary.totalProductsVolume)} ·
+                  Fletes: {formatCop(financialSummary.totalFreightVolume)}
+                </p>
+              </div>
+
+              <div className="bg-rose-50/50 border border-[#6B1724]/25 rounded-xl p-5 space-y-1">
+                <p className="text-xs font-semibold text-[#6B1724]">
+                  Tarifas Conexión Tecnológica ATENNTO
+                </p>
+                <p className="font-mono text-2xl font-bold text-[#6B1724] tabular-nums">
+                  {formatCop(financialSummary.totalConnectionFees)}
+                </p>
+                <p className="text-xs text-slate-600">
+                  Acumulado generado por enrutamiento
+                </p>
+              </div>
+
+              <div className="bg-emerald-50/50 border border-[#1B4332]/25 rounded-xl p-5 space-y-1">
+                <p className="text-xs font-semibold text-[#1B4332]">
+                  Despachos Entregados y Pagados
+                </p>
+                <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
+                  {formatCop(financialSummary.totalAvailable)}
+                </p>
+                <p className="text-xs text-slate-600 tabular-nums">
+                  {financialSummary.settledCount} orden(es) liquidadas en puerta
+                </p>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                <p className="text-xs font-semibold text-amber-800">
+                  Despachos Activos en Curso
+                </p>
+                <p className="font-mono text-2xl font-bold text-amber-800 tabular-nums">
+                  {financialSummary.activeOrdersCount}
+                </p>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  En ruta / alistamiento ({formatCop(financialSummary.totalHeldOrders)})
+                </p>
+              </div>
+            </div>
+
+            {/* ANALÍTICA DE DESPACHOS Y VOLUMEN COMERCIAL (RECHARTS + FILTRO POR FECHAS) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-[#1D3557]" />
+                    <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                      Analítica de Despachos y Volumen Comercial
+                    </h2>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Seguimiento diario del volumen comercial movilizado en
+                    Cisneros, despachos liquidados contra entrega y tarifas de
+                    conexión tecnológica ATENNTO.
+                  </p>
+                </div>
+
+                {/* Controles de Rango de Fechas */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-[#F8F9FA] p-0.5">
+                    {(
+                      [
+                        { id: '7d', label: '7 días' },
+                        { id: '14d', label: '14 días' },
+                        { id: '30d', label: '30 días' },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyFinancialPreset(preset.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                          finRangePreset === preset.id
+                            ? 'bg-[#1D3557] text-white'
+                            : 'text-slate-600 hover:text-[#1D3557]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 bg-[#F8F9FA] border border-slate-200 rounded-lg px-2.5 py-1">
+                    <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                      <span className="font-semibold">Desde</span>
+                      <input
+                        type="date"
+                        aria-label="Fecha inicial despachos"
+                        value={finStartDate}
+                        max={todayDateIso}
+                        onChange={(e) => {
+                          setFinRangePreset('custom');
+                          setFinStartDate(e.target.value);
+                        }}
+                        className="bg-white border border-slate-200 rounded px-2 py-1 text-xs font-mono text-[#1D3557] focus:outline-none focus:border-[#1D3557]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                      <span className="font-semibold">Hasta</span>
+                      <input
+                        type="date"
+                        aria-label="Fecha final despachos"
+                        value={finEndDate}
+                        max={todayDateIso}
+                        onChange={(e) => {
+                          setFinRangePreset('custom');
+                          setFinEndDate(e.target.value);
+                        }}
+                        className="bg-white border border-slate-200 rounded px-2 py-1 text-xs font-mono text-[#1D3557] focus:outline-none focus:border-[#1D3557]"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Botón Exportar CSV / PDF */}
+                  <div className="relative" ref={exportMenuRef}>
+                    <button
+                      type="button"
+                      disabled={financialAnalytics.series.length === 0}
+                      onClick={() => setExportMenuOpen((prev) => !prev)}
+                      aria-expanded={exportMenuOpen}
+                      aria-haspopup="menu"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Exportar Reporte</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          exportMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {exportMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg z-30 py-1.5"
+                      >
+                        <div className="px-3 py-1.5 border-b border-slate-100">
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                            Reporte de despachos ATENNTO
+                          </p>
+                          <p className="text-[11px] font-mono text-[#1D3557] tabular-nums">
+                            {financialAnalytics.startBound} →{' '}
+                            {financialAnalytics.endBound}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleExportEscrowCsv}
+                          className="w-full px-3 py-2.5 text-left hover:bg-[#F8F9FA] flex items-start gap-2.5 transition-colors"
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+                          <div>
+                            <p className="text-xs font-bold text-[#1D3557]">
+                              Exportar a CSV (Excel)
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              Volumen diario y tarifas de conexión
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleExportEscrowPdf}
+                          className="w-full px-3 py-2.5 text-left hover:bg-[#F8F9FA] flex items-start gap-2.5 transition-colors"
+                        >
+                          <FileText className="w-4 h-4 text-[#6B1724] shrink-0 mt-0.5" />
+                          <div>
+                            <p className="text-xs font-bold text-[#1D3557]">
+                              Exportar a PDF (Ejecutivo)
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              Resumen KPI, volumen y detalle diario
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Resumen del periodo filtrado */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    Volumen del periodo ({financialAnalytics.series.length}d)
+                  </p>
+                  <p className="font-mono text-lg font-bold text-[#1D3557] tabular-nums mt-0.5">
+                    {formatCop(financialAnalytics.periodTotalVolume)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    {financialAnalytics.periodTxCount} orden(es) despachadas
+                  </p>
+                </div>
+
+                <div className="bg-emerald-50/50 border border-emerald-200 rounded-lg p-3.5">
+                  <p className="text-[11px] font-semibold text-[#1B4332]">
+                    Entregados y Pagados
+                  </p>
+                  <p className="font-mono text-lg font-bold text-[#1B4332] tabular-nums mt-0.5">
+                    {formatCop(financialAnalytics.periodReleased)}
+                  </p>
+                  <p className="text-[11px] text-emerald-800 tabular-nums">
+                    {financialAnalytics.releasedPct.toFixed(1)}% tasa de cierre
+                  </p>
+                </div>
+
+                <div className="bg-rose-50/60 border border-rose-200 rounded-lg p-3.5">
+                  <p className="text-[11px] font-semibold text-[#6B1724]">
+                    Conexión ATENNTO (Periodo)
+                  </p>
+                  <p className="font-mono text-lg font-bold text-[#6B1724] tabular-nums mt-0.5">
+                    {formatCop(financialAnalytics.periodConnectionFees)}
+                  </p>
+                  <p className="text-[11px] text-[#6B1724] tabular-nums">
+                    Tarifas técnicas acumuladas
+                  </p>
+                </div>
+
+                <div className="bg-amber-50/60 border border-amber-200 rounded-lg p-3.5">
+                  <p className="text-[11px] font-semibold text-amber-900">
+                    Despachos en Curso
+                  </p>
+                  <p className="font-mono text-lg font-bold text-amber-800 tabular-nums mt-0.5">
+                    {formatCop(financialAnalytics.periodHeld)}
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Por cobrar al entregar
+                  </p>
+                </div>
+              </div>
+
+              {financialAnalytics.series.length === 0 ? (
+                <div className="border border-dashed border-slate-300 rounded-xl p-8 text-center space-y-3 bg-[#F8F9FA]">
+                  <p className="text-sm font-semibold text-[#1D3557]">
+                    No hay registros de despachos en el rango de fechas
+                    seleccionado.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => applyFinancialPreset('14d')}
+                    className="px-3.5 py-2 rounded-lg bg-[#1D3557] text-white text-xs font-semibold hover:bg-[#162944] transition-colors"
+                  >
+                    Restablecer a últimos 14 días
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                  {/* Gráfico 1: Volumen Comercial Diario */}
+                  <div className="lg:col-span-7 border border-slate-200 rounded-xl p-4 bg-[#F8F9FA]/50 flex flex-col justify-between">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#1D3557]">
+                          Volumen Comercial Diario en Cisneros
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Desglose diario en COP (Entregados y Pagados, En Curso
+                          y Cancelados)
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono font-semibold text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 tabular-nums">
+                        {financialAnalytics.startBound} →{' '}
+                        {financialAnalytics.endBound}
+                      </span>
+                    </div>
+
+                    <div className="h-[300px] w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={financialAnalytics.series}
+                          margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
+                        >
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke="#E2E8F0"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            tickLine={false}
+                            axisLine={{ stroke: '#CBD5E1' }}
+                          />
+                          <YAxis
+                            tickFormatter={(val: number) =>
+                              val >= 1000
+                                ? `$${Math.round(val / 1000)}k`
+                                : `$${val}`
+                            }
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={58}
+                          />
+                          <Tooltip
+                            formatter={(value, name) => [
+                              formatCop(Number(value ?? 0)),
+                              String(name ?? ''),
+                            ]}
+                            labelFormatter={(label) =>
+                              `Fecha: ${String(label ?? '')}`
+                            }
+                            contentStyle={{
+                              backgroundColor: '#FFFFFF',
+                              borderColor: '#E2E8F0',
+                              borderRadius: '0.75rem',
+                              fontSize: '12px',
+                            }}
+                          />
+                          <Legend
+                            wrapperStyle={{
+                              fontSize: '12px',
+                              paddingTop: '8px',
+                            }}
+                          />
+                          <Bar
+                            dataKey="liberado"
+                            name="Entregados y Pagados"
+                            stackId="escrow"
+                            fill="#1B4332"
+                          />
+                          <Bar
+                            dataKey="enCustodia"
+                            name="En Curso"
+                            stackId="escrow"
+                            fill="#D97706"
+                          />
+                          <Bar
+                            dataKey="enDisputa"
+                            name="Cancelados"
+                            stackId="escrow"
+                            fill="#6B1724"
+                            radius={[4, 4, 0, 0]}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* Gráfico 2: Distribución de Cierre de Despachos */}
+                  <div className="lg:col-span-5 border border-slate-200 rounded-xl p-4 bg-[#F8F9FA]/50 flex flex-col justify-between">
+                    <div className="mb-2">
+                      <h3 className="text-sm font-bold text-[#1D3557]">
+                        Cierre de Despachos: Entregados vs. Cancelados
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Proporción sobre órdenes cerradas en el periodo filtrado
+                      </p>
+                    </div>
+
+                    {financialAnalytics.resolvedTotal === 0 ? (
+                      <div className="h-[230px] flex items-center justify-center text-xs text-slate-500 text-center px-4">
+                        Aún no hay despachos cerrados en este rango de fechas.
+                      </div>
+                    ) : (
+                      <div className="h-[230px] w-full min-w-0">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie
+                              data={financialAnalytics.pieData}
+                              dataKey="value"
+                              nameKey="name"
+                              cx="50%"
+                              cy="50%"
+                              innerRadius={56}
+                              outerRadius={86}
+                              paddingAngle={3}
+                              stroke="#FFFFFF"
+                              strokeWidth={2}
+                            >
+                              {financialAnalytics.pieData.map((entry) => (
+                                <Cell key={entry.name} fill={entry.color} />
+                              ))}
+                            </Pie>
+                            <Tooltip
+                              formatter={(value, name) => [
+                                formatCop(Number(value ?? 0)),
+                                String(name ?? ''),
+                              ]}
+                              contentStyle={{
+                                backgroundColor: '#FFFFFF',
+                                borderColor: '#E2E8F0',
+                                borderRadius: '0.75rem',
+                                fontSize: '12px',
+                              }}
+                            />
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 pt-2 border-t border-slate-200">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-[#1B4332]">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-[#1B4332] inline-block" />
+                          Entregados y Pagados
+                        </span>
+                        <span className="font-mono font-bold text-[#1D3557] tabular-nums">
+                          {formatCop(financialAnalytics.periodReleased)} (
+                          {financialAnalytics.releasedPct.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-[#6B1724]">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-[#6B1724] inline-block" />
+                          Cancelados
+                        </span>
+                        <span className="font-mono font-bold text-[#6B1724] tabular-nums">
+                          {formatCop(financialAnalytics.periodDisputed)} (
+                          {financialAnalytics.disputedPct.toFixed(1)}%)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Monitor en Tiempo Real de Despachos Inteligentes
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Supervisa cada orden despachada en Cisneros y sus veredas,
+                    el desglose contra entrega y la tarifa de conexión técnica
+                    generada por ATENNTO.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'retenido', label: 'En Curso' },
+                      { id: 'liberado', label: 'Entregados y Pagados' },
+                      { id: 'reembolsado', label: 'Cancelados' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setOrderFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        orderFilter === f.id
+                          ? 'bg-[#1D3557] text-white border-[#1D3557]'
+                          : 'bg-[#F8F9FA] text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {filteredOrders.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-4 text-center">
+                    No hay órdenes registradas para el filtro actual.
+                  </p>
+                ) : (
+                  filteredOrders.map((order) => {
+                    const store = businesses.find(
+                      (b) => b.id === order.businessId,
+                    );
+                    const b = getOrderBreakdown(order);
+
+                    return (
+                      <article
+                        key={order.id}
+                        className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono font-bold px-2 py-0.5 rounded bg-[#1D3557] text-white">
+                                {order.code}
+                              </span>
+                              <span
+                                className={`font-bold px-2 py-0.5 rounded border ${
+                                  order.cancelledByAdmin ||
+                                  order.escrowState === 'reembolsado'
+                                    ? 'bg-rose-50 text-[#6B1724] border-[#6B1724]/30'
+                                    : order.status === 'Entregado' ||
+                                        order.paidOnDelivery ||
+                                        order.escrowState === 'liberado'
+                                      ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                                }`}
+                              >
+                                {order.cancelledByAdmin ||
+                                order.escrowState === 'reembolsado'
+                                  ? 'Despacho Cancelado'
+                                  : order.status === 'Entregado' ||
+                                      order.paidOnDelivery ||
+                                      order.escrowState === 'liberado'
+                                    ? 'Entregado y Pagado'
+                                    : 'En Curso · Pago en Puerta'}
+                              </span>
+                              <span className="font-semibold text-slate-600">
+                                Etapa:{' '}
+                                {order.cancelledByAdmin
+                                  ? 'Cancelado'
+                                  : order.status}
+                              </span>
+                            </div>
+                            <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1D20]">
+                              {order.itemName} (x{order.quantity}) —{' '}
+                              {store?.nombre ?? 'Comercio'}
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              Cliente: <strong>{order.customerName}</strong> (
+                              {order.customerPhone}) ·{' '}
+                              {order.deliveryZone || 'Cisneros'} —{' '}
+                              {order.customerAddress}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              Pago en destino:{' '}
+                              {PAYMENT_METHOD_LABELS[order.paymentMethod]}
+                              {order.paymentMethod === 'contra_entrega' &&
+                              order.cashGivenAmount
+                                ? ` (billete ${formatCop(order.cashGivenAmount)})`
+                                : ''}{' '}
+                              · Mandadero:{' '}
+                              {order.courierName
+                                ? `${order.courierName} (${order.courierRouteStage ?? 'Pendiente'})`
+                                : 'Publicado en tablero Aquí Fue'}
+                            </p>
+                          </div>
+
+                          <div className="text-left md:text-right shrink-0 space-y-0.5">
+                            <p className="font-mono text-lg font-bold text-[#1D3557] tabular-nums">
+                              {formatCop(b.totalDoorAmount)}
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              Local: {formatCop(b.productsSubtotal)} · Flete:{' '}
+                              {formatCop(b.deliveryFee)}
+                            </p>
+                            <p className="text-[11px] font-mono font-bold text-[#6B1724] tabular-nums">
+                              Conexión ATENNTO: {formatCop(b.connectionFee)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+                          {order.escrowState === 'retenido' &&
+                            !order.cancelledByAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onAdminForceReleaseEscrow(order.id);
+                                    notify(
+                                      `Despacho ${order.code} marcado como Entregado y Pagado.`,
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold min-h-[38px]"
+                                >
+                                  <ShieldCheck
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Marcar Entregado y Pagado</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onAdminCancelAndRefundOrder(order.id);
+                                    notify(
+                                      `Despacho ${order.code} cancelado desde Torre de Control.`,
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold min-h-[38px]"
+                                >
+                                  <ShieldAlert
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Cancelar despacho</span>
+                                </button>
+                              </>
+                            )}
+
+                        <button
+                          type="button"
+                          onClick={() => onInspectOrderTracker(order.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-[#1D3557] min-h-[38px]"
+                        >
+                          <span>Ver rastreador</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* MÓDULO E: GESTIÓN DE REPUTACIÓN Y SELLOS DE COCO */}
+        {activeTab === 'reputacion' && (
+          <section className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Auditoría de Reputación y Sellos de Tinta de COCO
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Revisa calificaciones reportadas y anula votos injustos o
+                    malintencionados recalculando el promedio al instante.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'activos', label: 'Válidos' },
+                      { id: 'anulados', label: 'Anulados por auditoría' },
+                    ] as const
+                  ).map((rf) => (
+                    <button
+                      key={rf.id}
+                      type="button"
+                      onClick={() => setRatingFilter(rf.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        ratingFilter === rf.id
+                          ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                          : 'bg-[#F8F9FA] text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {rf.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={ratingSearch}
+                  onChange={(e) => setRatingSearch(e.target.value)}
+                  placeholder="Buscar por comercio, cliente o comentario..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 text-sm bg-[#F8F9FA]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredRatings.map((rat) => {
+                const biz = businesses.find((b) => b.id === rat.businessId);
+                const stats = getBusinessAttentionStats(
+                  rat.businessId,
+                  ratings,
+                );
+
+                return (
+                  <article
+                    key={rat.id}
+                    className={`border rounded-xl p-4 sm:p-5 flex items-start gap-4 transition-colors ${
+                      rat.hiddenByAdmin
+                        ? 'bg-rose-50/40 border-[#6B1724]/30 opacity-85'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <CocoRubberStamp score={rat.score} size="sm" />
+
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-display text-sm sm:text-base font-bold text-[#1D3557] truncate">
+                          {biz?.nombre ?? 'Comercio'}
+                        </h3>
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                            rat.hiddenByAdmin
+                              ? 'bg-rose-100 text-[#6B1724] border-[#6B1724]/30'
+                              : 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                          }`}
+                        >
+                          {rat.hiddenByAdmin
+                            ? 'Anulado en auditoría'
+                            : 'Válido en promedio'}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-600">
+                        Cliente: <strong>{rat.customerName}</strong> ·{' '}
+                        {rat.createdAt}
+                      </p>
+
+                      {rat.comment && (
+                        <p className="text-xs text-slate-700 italic">
+                          “{rat.comment}”
+                        </p>
+                      )}
+
+                      <p className="text-xs font-mono font-bold text-[#1B4332] tabular-nums">
+                        Promedio recalculado actual del local:{' '}
+                        {stats.averagePct !== null
+                          ? `${stats.averagePct}% ATENNTO (${stats.count} sellos)`
+                          : 'Sin sellos activos'}
+                      </p>
+
+                      <div className="pt-1 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleRatingAudit(rat.id);
+                            notify(
+                              rat.hiddenByAdmin
+                                ? `Sello restaurado y promedio de "${biz?.nombre ?? 'Comercio'}" recalculado.`
+                                : `Sello injusto anulado y promedio de "${biz?.nombre ?? 'Comercio'}" recalculado.`,
+                            );
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            rat.hiddenByAdmin
+                              ? 'bg-[#1B4332] hover:bg-[#2D6A4F] text-white'
+                              : 'bg-white hover:bg-rose-50 text-[#6B1724] border border-[#6B1724]/30'
+                          }`}
+                        >
+                          <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {rat.hiddenByAdmin
+                              ? 'Restaurar y recalcular'
+                              : 'Anular calificación y recalcular'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* MÓDULO F: CONFIGURACIÓN Y LOGS DE AUDITORÍA EN TIEMPO REAL */}
+        {activeTab === 'auditoria' && (
+          <div className="space-y-6">
+            {onSaveAuditSettings && (
+              <AuditConfigSection
+                auditSettings={auditSettings ?? DEFAULT_AUDIT_SETTINGS_CONFIG}
+                orders={orders}
+                wompiTransactions={wompiTransactions ?? []}
+                onSaveAuditSettings={onSaveAuditSettings}
+                onInspectOrderTracker={onInspectOrderTracker}
+                onNotify={notify}
+              />
+            )}
+            <AuditLogsPanel
+              auditLogs={auditLogs}
+              adminEmail={adminEmail}
+              onCopyCsv={copyToClipboard}
+              onNotify={notify}
+            />
+          </div>
+        )}
+
+        {/* MÓDULO G: MAPA REAL DE CISNEROS, RASTREO GPS EN VIVO, HISTORIAL DE RUTAS Y CALIBRACIÓN MANUAL */}
+        {activeTab === 'mapa_gps' && (
+          <div className="space-y-6">
+            <ControlTowerLiveMap
+              businesses={businesses}
+              couriers={couriers}
+              orders={orders}
+              onUpdateCourierGps={onUpdateCourierGps}
+              onInspectOrderTracker={onInspectOrderTracker}
+              onInspectCourierHistory={(courierId) => {
+                setHistoryCourierId(courierId);
+                window.setTimeout(() => {
+                  document
+                    .getElementById('torre-historial-gps-mandadero')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
+            />
+
+            <CourierGpsHistoryPanel
+              couriers={couriers}
+              initialCourierId={historyCourierId}
+              onNotify={notify}
+            />
+
+            <BusinessLocationCalibrator
+              businesses={businesses}
+              couriers={couriers}
+              orders={orders}
+              initialBusinessId={calibratingBusinessId}
+              onSaveBusinessLocation={onAdminUpdateBusiness}
+              onNotify={notify}
+            />
+          </div>
+        )}
+
+        {/* MÓDULO KYB: AUDITORÍA Y VALIDACIÓN DUAL DE COMERCIOS */}
+        {activeTab === 'auditoria_comercios' && (
+          <MerchantKybAuditPanel
+            businesses={businesses}
+            owners={owners}
+            onApproveFormal={(bizId, note) => {
+              onApproveBusinessFormal?.(bizId, note);
+              notify(
+                'Comercio aprobado como Negocio Formal · Sello "🛡️ Empresa Registrada" activado.',
+              );
+            }}
+            onApproveTraditional={(bizId, note) => {
+              onApproveBusinessTraditional?.(bizId, note);
+              notify(
+                'Comercio aprobado como Comercio Tradicional · Sello "🌿 Tradición de Cisneros" activado.',
+              );
+            }}
+            onRejectBusiness={(bizId, reason) => {
+              onRejectBusinessKyb?.(bizId, reason);
+              notify('Solicitud comercial rechazada y registrada en auditoría.');
+            }}
+            onSuspendBusiness={(bizId, reason) => {
+              onSuspendBusinessKyb?.(bizId, reason);
+              notify('Comercio suspendido preventivamente en la red ATENNTO.');
+            }}
+            onPreviewBusiness={onPreviewBusiness}
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO SEGURIDAD: AUDITORÍA ANTIFRAUDE Y VERIFICACIÓN DE MANDADEROS */}
+        {activeTab === 'seguridad_mandaderos' && (
+          <CourierSecurityAuditPanel
+            couriers={couriers}
+            orders={orders}
+            onApproveAndActivateCourier={(courierId, note) =>
+              onApproveCourier(courierId, note)
+            }
+            onRejectCourier={(courierId, note) => {
+              if (onRejectCourier) {
+                onRejectCourier(courierId, note);
+              } else {
+                onToggleCourierNetworkStatus(courierId, false);
+              }
+            }}
+            onSuspendCourier={(courierId, note) => {
+              if (onSuspendCourier) {
+                onSuspendCourier(courierId, note);
+              } else {
+                onToggleCourierNetworkStatus(courierId, false);
+              }
+            }}
+            onSetCourierTrustLevel={(courierId, level) =>
+              onSetCourierTrustLevel?.(courierId, level)
+            }
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO PASARELA DIGITAL: WOMPI BANCOLOMBIA Y REPORTES CSV */}
+        {activeTab === 'pasarela_wompi' && wompiConfig && onSaveWompiConfig && (
+          <WompiGatewayAdminTab
+            config={wompiConfig}
+            transactions={wompiTransactions ?? []}
+            onSaveConfig={onSaveWompiConfig}
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO H: GENERADOR DIARIO DE ETIQUETAS DEL DIRECTORIO */}
+        {activeTab === 'etiquetas' && (
+          <DailyTagsPanel
+            dailyTags={dailyTags}
+            businesses={businesses}
+            onCreateDailyTag={onCreateDailyTag}
+            onToggleDailyTagActive={onToggleDailyTagActive}
+            onRenewDailyTagForToday={onRenewDailyTagForToday}
+            onDeleteDailyTag={onDeleteDailyTag}
+            onAssignTagToBusinesses={onAssignTagToBusinesses}
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO I: NOTIFICACIONES PUSH Y AVISOS GLOBALES DE LA TORRE */}
+        {activeTab === 'notificaciones_push' && onSendGlobalBroadcast && (
+          <PushNotificationsControlPanel
+            owners={owners}
+            businesses={businesses}
+            couriers={couriers}
+            pushRegistry={pushRegistry}
+            currentBrowserPermission={notificationPermission}
+            globalBroadcasts={globalBroadcasts}
+            onSendGlobalBroadcast={onSendGlobalBroadcast}
+            onUnpinGlobalBroadcast={onUnpinGlobalBroadcast}
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO J: ACTUALIZAR CONTRASEÑA DE LA TORRE Y GENERAR PERFILES ADMINISTRATIVOS */}
+        {activeTab === 'seguridad_torre' &&
+          adminAuth &&
+          onUpdateCurrentAdminPassword &&
+          onCreateAdminProfile &&
+          onToggleAdminProfileActive &&
+          onResetAdminProfilePassword &&
+          onDeleteAdminProfile && (
+            <ControlTowerSecurityTab
+              adminName={adminName}
+              adminEmail={adminEmail}
+              adminAuth={adminAuth}
+              onUpdateCurrentAdminPassword={onUpdateCurrentAdminPassword}
+              onCreateAdminProfile={onCreateAdminProfile}
+              onToggleAdminProfileActive={onToggleAdminProfileActive}
+              onResetAdminProfilePassword={onResetAdminProfilePassword}
+              onDeleteAdminProfile={onDeleteAdminProfile}
+              onNotify={notify}
+            />
+          )}
+      </div>
+
+      {/* Modal: "Editar Todo como Superadmin" (Control Total de Portada, Logo, Productos, Textos, GPS y Enlaces) */}
+      {editingBiz && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-edit-biz-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+        >
+          <form
+            onSubmit={handleSaveAdminEdit}
+            className="bg-white rounded-2xl border border-slate-200 max-w-3xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-7 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
+              <div>
+                <p className="text-xs font-bold text-[#6B1724]">
+                  🛡️ Edición Total Torre de Control ATENNTO
+                </p>
+                <h2
+                  id="admin-edit-biz-title"
+                  className="font-display text-xl font-bold text-[#1D3557]"
+                >
+                  Editar Todo como Superadmin: {editingBiz.nombre}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingBiz(null)}
+                aria-label="Cerrar editor"
+                className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* 0. Acceso, Usuario y Contraseña del Comerciante (Recuperación y Lanzamiento) */}
+            {(() => {
+              const linkedOwner = ownerMap.get(editingBiz.ownerId);
+              const sharedCount =
+                ownerBusinessesMap.get(editingBiz.ownerId)?.length ?? 0;
+              const isSharedAccount =
+                !linkedOwner ||
+                sharedCount > 1 ||
+                editingBiz.ownerId === 'owner-julian' ||
+                editingBiz.ownerId === 'owner-andres';
+              const waRecoveryHref = buildWhatsAppRecoveryHref(
+                editOwnerTelefono || editTelefono,
+                `Hola ${editOwnerNombre || editingBiz.nombre}, desde Torre de Control ATENNTO te entregamos las credenciales para administrar "${editNombre || editingBiz.nombre}":\nCorreo o teléfono: ${editOwnerEmail}\nContraseña: ${editOwnerPassword}`,
+              );
+
+              return (
+                <div className="bg-[#F8F9FA] border border-[#1D3557]/20 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-[#1D3557] flex items-center gap-1.5">
+                        <KeyRound
+                          className="w-4 h-4 text-[#6B1724]"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          Acceso, Usuario y Contraseña del Comerciante
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {linkedOwner
+                          ? isSharedAccount
+                            ? `Cuenta compartida con ${sharedCount} locales (${linkedOwner.email}). Si vas a entregar este perfil al dueño, crea su acceso propio en 1 clic.`
+                            : `Acceso individual exclusivo asignado a este negocio (${linkedOwner.email}).`
+                          : 'Este comercio no tiene cuenta asignada todavía. Crea sus credenciales aquí.'}
+                      </p>
+                    </div>
+
+                    {isSharedAccount && onAdminAssignIndividualOwner && (
+                      <button
+                        type="button"
+                        onClick={handleAssignDedicatedOwnerInModal}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold shrink-0"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Crear acceso propio para este local</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {modalCredNotice && (
+                    <div className="bg-emerald-50 border border-[#1B4332]/25 text-[#1B4332] rounded-lg px-3 py-2 text-xs font-semibold">
+                      {modalCredNotice}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-[#1D3557]">
+                        Titular / Administrador de la cuenta
+                      </label>
+                      <input
+                        type="text"
+                        value={editOwnerNombre}
+                        onChange={(e) => setEditOwnerNombre(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-[#1D3557]">
+                        Correo / Usuario de acceso
+                      </label>
+                      <input
+                        type="text"
+                        value={editOwnerEmail}
+                        onChange={(e) => setEditOwnerEmail(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-[#1D3557]">
+                        Teléfono / WhatsApp de ingreso
+                      </label>
+                      <input
+                        type="text"
+                        value={editOwnerTelefono}
+                        onChange={(e) => setEditOwnerTelefono(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-[11px] font-semibold text-[#1D3557]">
+                          Contraseña actual / nueva
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowModalOwnerPassword((prev) => !prev)
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D3557] hover:underline"
+                        >
+                          {showModalOwnerPassword ? (
+                            <EyeOff className="w-3 h-3" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>
+                            {showModalOwnerPassword ? 'Ocultar' : 'Mostrar'}
+                          </span>
+                        </button>
+                      </div>
+                      <input
+                        type={showModalOwnerPassword ? 'text' : 'password'}
+                        value={editOwnerPassword}
+                        onChange={(e) => setEditOwnerPassword(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs font-bold text-[#6B1724]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditOwnerPassword(
+                          generateReadablePassword('Cisneros'),
+                        );
+                        setShowModalOwnerPassword(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                    >
+                      <Sparkles
+                        className="w-3.5 h-3.5 text-[#6B1724]"
+                        aria-hidden="true"
+                      />
+                      <span>Generar nueva clave</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveModalOwnerCredentials}
+                      className="px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
+                    >
+                      Guardar credenciales
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(
+                          `Comercio: ${editNombre || editingBiz.nombre}\nUsuario: ${editOwnerEmail} / ${editOwnerTelefono}\nContraseña: ${editOwnerPassword}`,
+                          `Credenciales de "${editNombre || editingBiz.nombre}" copiadas al portapapeles.`,
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700"
+                    >
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copiar acceso</span>
+                    </button>
+                    {waRecoveryHref && (
+                      <a
+                        href={waRecoveryHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#1B4332]/30 bg-emerald-50 hover:bg-emerald-100 font-semibold text-[#1B4332]"
+                      >
+                        <MessageCircle
+                          className="w-3.5 h-3.5"
+                          aria-hidden="true"
+                        />
+                        <span>Enviar clave por WhatsApp</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 1. Control total de Portada y Logo */}
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-4">
+              <p className="text-xs font-bold text-[#1D3557] flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-[#6B1724]" aria-hidden="true" />
+                <span>Portada Principal y Logo del Negocio</span>
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Portada */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#1D3557]">
+                      Foto de Portada
+                    </span>
+                    {editFoto && (
+                      <button
+                        type="button"
+                        onClick={() => setEditFoto('')}
+                        className="text-[11px] font-semibold text-[#6B1724] hover:underline inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Borrar portada</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="h-28 rounded-lg overflow-hidden bg-slate-100 border border-slate-200">
+                    <ResilientImage
+                      src={editFoto}
+                      alt="Portada"
+                      className="w-full h-full object-cover"
+                      fallbackLabel="Sin portada"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={editFoto}
+                    onChange={(e) => setEditFoto(e.target.value)}
+                    placeholder="URL o ruta de portada..."
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Cargar / reemplazar portada</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleCoverFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+
+                {/* Logo */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#1D3557]">
+                      Logo del Negocio
+                    </span>
+                    {editLogo && (
+                      <button
+                        type="button"
+                        onClick={() => setEditLogo('')}
+                        className="text-[11px] font-semibold text-[#6B1724] hover:underline inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Borrar logo</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="h-28 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center">
+                    <ResilientImage
+                      src={editLogo || editFoto}
+                      alt="Logo"
+                      className="h-full w-28 object-cover"
+                      fallbackLabel="Sin logo"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={editLogo}
+                    onChange={(e) => setEditLogo(e.target.value)}
+                    placeholder="URL o ruta de logo (opcional)..."
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Cargar / reemplazar logo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleLogoFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Datos Generales, Plan, GPS y Redes */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Nombre del local
+                </label>
+                <input
+                  type="text"
+                  value={editNombre}
+                  onChange={(e) => setEditNombre(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Plan asignado (1 clic)
+                </label>
+                <select
+                  value={editPlan}
+                  onChange={(e) => setEditPlan(e.target.value as BusinessPlan)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  <option value="vecino">Vecino</option>
+                  <option value="parcero">Parcero</option>
+                  <option value="socio">Socio</option>
+                  <option value="padrino">Padrino</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Sector
+                </label>
+                <select
+                  value={editSector}
+                  onChange={(e) => setEditSector(e.target.value as MacroSector)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {MACRO_SECTORS.filter((s) => s.id !== 'Todos').map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Categoría específica
+                </label>
+                <input
+                  type="text"
+                  value={editCategoria}
+                  onChange={(e) => setEditCategoria(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Teléfono / WhatsApp
+                </label>
+                <input
+                  type="text"
+                  value={editTelefono}
+                  onChange={(e) => setEditTelefono(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Horario
+                </label>
+                <input
+                  type="text"
+                  value={editHorario}
+                  onChange={(e) => setEditHorario(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Dirección física
+                </label>
+                <input
+                  type="text"
+                  value={editDireccion}
+                  onChange={(e) => setEditDireccion(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557] inline-flex items-center gap-1">
+                  <MapPin
+                    className="w-3.5 h-3.5 text-[#6B1724]"
+                    aria-hidden="true"
+                  />
+                  <span>Enlace GPS / Google Maps</span>
+                </label>
+                <input
+                  type="url"
+                  value={editMapsUrl}
+                  onChange={(e) => setEditMapsUrl(e.target.value)}
+                  placeholder="https://maps.app.goo.gl/..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Coordenadas GPS / Búsqueda Maps
+                </label>
+                <input
+                  type="text"
+                  value={editMapsQuery}
+                  onChange={(e) => setEditMapsQuery(e.target.value)}
+                  placeholder="6.5389,-75.0879"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2 bg-[#F8F9FA] border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#1D3557] inline-flex items-center gap-1.5">
+                    <LocateFixed className="w-3.5 h-3.5 text-[#1B4332]" aria-hidden="true" />
+                    <span>Coordenadas GPS exactas (Mapa Leaflet y Rutas)</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditLat(String(CISNEROS_CENTER_COORDS.lat));
+                        setEditLng(String(CISNEROS_CENTER_COORDS.lng));
+                      }}
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#1D3557]"
+                    >
+                      Base Cisneros
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          typeof navigator === 'undefined' ||
+                          !navigator.geolocation
+                        ) {
+                          return;
+                        }
+                        navigator.geolocation.getCurrentPosition((pos) => {
+                          setEditLat(pos.coords.latitude.toFixed(6));
+                          setEditLng(pos.coords.longitude.toFixed(6));
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#1B4332] hover:bg-[#143325] text-white text-[11px] font-semibold"
+                    >
+                      Capturar GPS actual
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-[#1D3557]">
+                      Latitud GPS
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={editLat}
+                      onChange={(e) => setEditLat(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-[#1D3557]">
+                      Longitud GPS
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={editLng}
+                      onChange={(e) => setEditLng(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                </div>
+                <CheckoutLocationMap
+                  lat={
+                    Number.isFinite(Number(editLat))
+                      ? Number(editLat)
+                      : CISNEROS_CENTER_COORDS.lat
+                  }
+                  lng={
+                    Number.isFinite(Number(editLng))
+                      ? Number(editLng)
+                      : CISNEROS_CENTER_COORDS.lng
+                  }
+                  allowSatellite
+                  popupTitle={editingBiz.nombre}
+                  onChangeCoords={(nextLat, nextLng) => {
+                    setEditLat(nextLat.toFixed(6));
+                    setEditLng(nextLng.toFixed(6));
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Instagram
+                </label>
+                <input
+                  type="text"
+                  value={editInstagram}
+                  onChange={(e) => setEditInstagram(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Facebook
+                </label>
+                <input
+                  type="text"
+                  value={editFacebook}
+                  onChange={(e) => setEditFacebook(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  TikTok
+                </label>
+                <input
+                  type="text"
+                  value={editTiktok}
+                  onChange={(e) => setEditTiktok(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Sitio Web / Enlace externo
+                </label>
+                <input
+                  type="text"
+                  value={editWeb}
+                  onChange={(e) => setEditWeb(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Titular promocional destacado (Padrino / Socio)
+                </label>
+                <input
+                  type="text"
+                  value={editAdHeadline}
+                  onChange={(e) => setEditAdHeadline(e.target.value)}
+                  placeholder="Ej. Café especial frente a la Locomotora 45"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-1">
+                <label className="block text-xs font-semibold text-[#1D3557]">
+                  Descripción del local
+                </label>
+                <textarea
+                  rows={3}
+                  value={editDescripcion}
+                  onChange={(e) => setEditDescripcion(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* 3. Control Total de Productos y Fotos de Catálogo */}
+            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#1D3557]">
+                  Catálogo y Fotos de Productos ({editCatalog.length})
+                </p>
+                <span className="text-[11px] text-slate-500">
+                  Carga, reemplaza o borra fotos por producto
+                </span>
+              </div>
+
+              {editCatalog.length > 0 && (
+                <div className="space-y-3">
+                  {editCatalog.map((prod) => (
+                    <div
+                      key={prod.id}
+                      className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={prod.nombre}
+                          aria-label="Nombre del producto"
+                          onChange={(e) =>
+                            setEditCatalog((prev) =>
+                              prev.map((p) =>
+                                p.id === prod.id
+                                  ? { ...p, nombre: e.target.value }
+                                  : p,
+                              ),
+                            )
+                          }
+                          className="sm:col-span-5 px-2.5 py-1.5 rounded border border-slate-300 text-xs font-semibold"
+                        />
+                        <input
+                          type="text"
+                          value={prod.precio}
+                          aria-label="Precio del producto"
+                          onChange={(e) =>
+                            setEditCatalog((prev) =>
+                              prev.map((p) =>
+                                p.id === prod.id
+                                  ? { ...p, precio: e.target.value }
+                                  : p,
+                              ),
+                            )
+                          }
+                          className="sm:col-span-3 px-2.5 py-1.5 rounded border border-slate-300 text-xs font-mono"
+                        />
+                        <div className="sm:col-span-4 flex items-center justify-end gap-2">
+                          {prod.fotos.length < 3 && (
+                            <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1D3557] text-white text-[11px] font-semibold cursor-pointer">
+                              <Upload className="w-3 h-3" aria-hidden="true" />
+                              <span>Subir foto</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) =>
+                                  handleProductPhotoUpload(prod.id, e)
+                                }
+                                className="sr-only"
+                              />
+                            </label>
+                          )}
+                          {prod.fotos.length < 3 && (
+                            <button
+                              type="button"
+                              onClick={() => handleAddProductPhotoSlot(prod.id)}
+                              className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold text-[#1D3557]"
+                            >
+                              + URL
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditCatalog((prev) =>
+                                prev.filter((p) => p.id !== prod.id),
+                              )
+                            }
+                            aria-label={`Eliminar producto ${prod.nombre}`}
+                            className="p-1.5 rounded text-[#6B1724] hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {prod.fotos.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {prod.fotos.map((photoUrl, pIdx) => (
+                            <div
+                              key={`${prod.id}-photo-${pIdx}`}
+                              className="border border-slate-200 rounded p-2 space-y-1.5 bg-[#F8F9FA]"
+                            >
+                              <div className="h-20 rounded overflow-hidden bg-slate-200">
+                                <ResilientImage
+                                  src={photoUrl}
+                                  alt={`${prod.nombre} foto ${pIdx + 1}`}
+                                  className="w-full h-full object-cover"
+                                  fallbackLabel={prod.nombre}
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={photoUrl}
+                                onChange={(e) =>
+                                  handleReplaceProductPhotoUrl(
+                                    prod.id,
+                                    pIdx,
+                                    e.target.value,
+                                  )
+                                }
+                                placeholder="URL de la foto"
+                                className="w-full px-2 py-1 rounded border border-slate-300 text-[11px] bg-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDeleteProductPhoto(prod.id, pIdx)
+                                }
+                                className="text-[11px] font-semibold text-[#6B1724] hover:underline"
+                              >
+                                Borrar foto
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Añadir nuevo producto desde Superadmin */}
+              <div className="bg-white border border-dashed border-slate-300 rounded-lg p-3 space-y-2">
+                <p className="text-[11px] font-bold text-[#1B4332]">
+                  + Agregar producto al catálogo de este negocio
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input
+                    type="text"
+                    value={newProdName}
+                    onChange={(e) => setNewProdName(e.target.value)}
+                    placeholder="Nombre producto"
+                    className="px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={newProdPrice}
+                    onChange={(e) => setNewProdPrice(e.target.value)}
+                    placeholder="Precio (ej. $18.000)"
+                    className="px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={newProdPhoto}
+                    onChange={(e) => setNewProdPhoto(e.target.value)}
+                    placeholder="URL foto (opcional)"
+                    className="px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddAdminProduct}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Agregar</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingBiz(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold"
+              >
+                Guardar todos los cambios globales
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {onImportBusinessesFromExcel && (
+        <ExcelDatabaseModal
+          isOpen={excelModalOpen}
+          businesses={businesses}
+          onClose={() => setExcelModalOpen(false)}
+          onApplyExcelUpdate={onImportBusinessesFromExcel}
+          onNotify={notify}
+        />
+      )}
+    </div>
+  );
+}

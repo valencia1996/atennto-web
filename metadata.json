@@ -1,0 +1,8 @@
+{
+  "name": "ATENNTO — Tecnología, Software y Directorio de Cisneros",
+  "description": "Plataforma tecnológica, agencia de desarrollo de software y directorio comercial y turístico de Cisneros y el Nordeste antioqueño, Colombia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
