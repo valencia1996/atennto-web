@@ -17,6 +17,8 @@ import {
   UserCheck,
   LogOut,
   Map as MapIcon,
+  MessageCircle,
+  ShoppingBag,
 } from 'lucide-react';
 import type {
   BuyerRecord,
@@ -64,6 +66,9 @@ interface NavbarProps {
   onLogoutBuyer: () => void;
   onGlobalLogout: () => void;
   onBackToPublic: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
+  onOpenCoco?: () => void;
+  onOpenCarriel?: () => void;
 }
 
 export function Navbar({
@@ -87,8 +92,15 @@ export function Navbar({
   onLogoutBuyer,
   onGlobalLogout,
   onBackToPublic,
+  onMenuOpenChange,
+  onOpenCoco,
+  onOpenCarriel,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    onMenuOpenChange?.(menuOpen);
+  }, [menuOpen, onMenuOpenChange]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -114,17 +126,17 @@ export function Navbar({
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+        <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 min-w-0">
           {/* Izquierda: Botón hamburguesa Menú + Logo */}
-          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => setMenuOpen(true)}
               aria-expanded={menuOpen}
               aria-controls="atennto-left-sidebar"
               aria-label="Abrir menú lateral"
-              className="inline-flex items-center justify-center gap-2 px-3 h-10 rounded-lg border border-slate-200 bg-[#F8F9FA] hover:bg-slate-100 text-[#1D3557] text-xs sm:text-sm font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D3557]"
+              className="inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 h-10 rounded-lg border border-slate-200 bg-[#F8F9FA] hover:bg-slate-100 text-[#1D3557] text-xs sm:text-sm font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D3557] shrink-0"
             >
               <Menu className="w-5 h-5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Menú</span>
@@ -139,7 +151,7 @@ export function Navbar({
               aria-label="ATENNTO — Ir al inicio"
               className="inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724] rounded"
             >
-              <AtenntoLogo className="h-8 sm:h-9 w-auto" />
+              <AtenntoLogo className="h-7 sm:h-9 w-auto" />
             </a>
 
             <button
@@ -149,7 +161,7 @@ export function Navbar({
                 onOpenPublicMap();
               }}
               aria-current={currentView === 'mapa_publico' ? 'page' : undefined}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 h-10 rounded-lg border text-xs sm:text-sm font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1B4332] ${
+              className={`hidden sm:inline-flex items-center justify-center gap-1.5 px-3 h-10 rounded-lg border text-xs sm:text-sm font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1B4332] ${
                 currentView === 'mapa_publico'
                   ? 'bg-[#1B4332] text-white border-[#1B4332]'
                   : 'bg-[#F8F9FA] hover:bg-emerald-50 text-[#1D3557] hover:text-[#1B4332] border-slate-200 hover:border-[#1B4332]/30'
@@ -161,7 +173,7 @@ export function Navbar({
           </div>
 
           {/* Derecha: Botón único de Acceso Universal o Acceso al Panel Activo */}
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
             {activeOrderCode &&
               onOpenActiveOrder &&
               currentView !== 'seguimiento' &&
@@ -304,7 +316,7 @@ export function Navbar({
         aria-modal="true"
         aria-hidden={!menuOpen}
         aria-label="Menú lateral de navegación"
-        className={`fixed inset-0 z-50 flex transition-opacity duration-200 ${
+        className={`fixed inset-0 z-40 flex transition-opacity duration-200 ${
           menuOpen
             ? 'opacity-100 pointer-events-auto'
             : 'opacity-0 pointer-events-none'
@@ -458,6 +470,44 @@ export function Navbar({
                   </button>
                 )}
 
+              {onOpenCarriel && (
+                <button
+                  type="button"
+                  tabIndex={menuOpen ? 0 : -1}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCarriel();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm font-semibold text-[#6B1724] bg-[#FAF6F0] hover:bg-[#F3E9DC] border border-[#8C4A27]/30 transition-colors min-h-[44px]"
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Abrir Tu Carriel Montañero</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+
+              {onOpenCoco && (
+                <button
+                  type="button"
+                  tabIndex={menuOpen ? 0 : -1}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCoco();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm font-semibold text-[#1D3557] bg-[#F8F9FA] hover:bg-slate-100 border border-slate-200 transition-colors min-h-[44px]"
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <MessageCircle
+                      className="w-4 h-4 text-[#6B1724] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>Preguntar a COCO · Guía Local</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </nav>
 

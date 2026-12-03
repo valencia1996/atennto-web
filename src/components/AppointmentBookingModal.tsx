@@ -393,25 +393,25 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-[115] bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="appointment-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl bg-[#F9F8F6] shadow-2xl border border-slate-200"
+        className="w-[94vw] max-w-xl max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-[#F9F8F6] shadow-2xl border border-slate-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabecera fija */}
-        <div className="shrink-0 bg-[#1D3557] text-white px-5 py-4 flex items-center justify-between gap-3">
+        <div className="shrink-0 bg-[#1D3557] text-white px-4 sm:px-5 py-4 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider text-amber-200 font-semibold">
+            <p className="text-[11px] uppercase tracking-wider text-amber-200 font-semibold break-words">
               Agenda Directa ATENNTO · {businessName}
             </p>
             <h2
               id="appointment-modal-title"
-              className="font-display text-base sm:text-lg font-bold truncate"
+              className="font-display text-base sm:text-lg font-bold break-words leading-snug"
             >
               {confirmedAppointment ? '¡Cita Agendada!' : service.nombre}
             </h2>

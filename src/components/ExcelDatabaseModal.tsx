@@ -155,14 +155,14 @@ export function ExcelDatabaseModal({
 
   return (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/55 p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="excel-db-modal-title"
       onClick={handleClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl bg-white border border-slate-200 shadow-2xl my-auto"
+        className="w-[94vw] max-w-3xl max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-white border border-slate-200 shadow-2xl my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Encabezado fijo */}
@@ -172,12 +172,12 @@ export function ExcelDatabaseModal({
               <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#1B4332]">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#1B4332] break-words">
                 Torre de Control · Sincronización Masiva
               </p>
               <h3
                 id="excel-db-modal-title"
-                className="font-display text-lg sm:text-xl font-bold text-[#1D3557]"
+                className="font-display text-lg sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
               >
                 Actualizar Base de Datos desde Excel
               </h3>

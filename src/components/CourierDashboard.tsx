@@ -586,7 +586,7 @@ export function CourierDashboard({
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#F8F9FA] pb-20">
+    <div className="min-h-[calc(100dvh-4rem)] bg-[#F8F9FA] pb-20">
       {/* Cabecera privada del Mandadero Rural */}
       <div className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">

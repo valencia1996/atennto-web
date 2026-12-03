@@ -31,7 +31,7 @@ export function WelcomeGatewayView({
   const [cocoImgError, setCocoImgError] = useState(false);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#1A1D20]">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden flex flex-col bg-[#F8F9FA] text-[#1A1D20]">
       {/* Franja superior identitaria de Cisneros (Vinotinto · Verde Bosque · Azul Profundo) */}
       <div className="h-1.5 w-full grid grid-cols-3 shrink-0" aria-hidden="true">
         <div className="bg-[#6B1724]" />

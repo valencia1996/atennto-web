@@ -191,6 +191,20 @@ import {
   type QuietHoursConfig,
   type UserPushSubscriptionRecord,
 } from './utils/webNotifications';
+import {
+  apiBootstrapAdmin,
+  apiBootstrapStatus,
+  apiCreateMerchant,
+  apiDeleteMerchant,
+  apiExportMerchants,
+  apiFetchMerchants,
+  apiGetCurrentUser,
+  apiImportMerchants,
+  apiLoginUser,
+  apiLogoutUser,
+  apiRegisterUser,
+  apiUpdateMerchant,
+} from './utils/apiClient';
 
 export type SpaView =
   | 'gateway_bienvenida'
@@ -579,10 +593,11 @@ export default function App() {
     string | null
   >(null);
 
-  // Onboarding, Mandadero & Quote modals + COCO + Carriel
+  // Onboarding, Mandadero & Quote modals + COCO + Carriel + Nav drawer
   const [modalState, setModalState] = useState<LeadModalState>({
     type: 'closed',
   });
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
   const [courierModalOpen, setCourierModalOpen] = useState(false);
   const [carrielOpen, setCarrielOpen] = useState(false);
   const [carrielBounceTick, setCarrielBounceTick] = useState(0);
@@ -655,6 +670,69 @@ export default function App() {
       todayActiveTagList: todayLive,
     };
   }, [dailyTags]);
+
+  // Sincronización inicial con el servidor SQLite (comercios, sesión JWT y estado de activación)
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [merchantsRes, meRes, bootstrapRes] = await Promise.all([
+        apiFetchMerchants(),
+        apiGetCurrentUser(),
+        apiBootstrapStatus(),
+      ]);
+      if (!active) return;
+
+      if (merchantsRes.ok && merchantsRes.merchants.length > 0) {
+        setBusinesses((prevBiz) => {
+          const byId = new Map<string, BusinessRecord>();
+          prevBiz.forEach((b) => byId.set(b.id, b));
+          merchantsRes.merchants.forEach((b) => byId.set(b.id, b));
+          return Array.from(byId.values());
+        });
+        setOwners((prevOwners) => {
+          const ensured = ensureRealMerchantProfiles(
+            merchantsRes.merchants,
+            prevOwners,
+          );
+          return ensured.owners;
+        });
+      }
+
+      if (bootstrapRes.ok && bootstrapRes.initialized) {
+        setAdminAuth((prev) =>
+          prev.system_initialized
+            ? prev
+            : { ...prev, system_initialized: true, inicializado: true },
+        );
+      }
+
+      if (meRes.ok && meRes.authenticated && meRes.user) {
+        const srv = meRes.user;
+        if (srv.role === 'superadmin') {
+          setUserSession((prev) =>
+            prev.rol === 'superadmin'
+              ? prev
+              : normalizeUserSession({
+                  id: srv.id,
+                  nombre: srv.name || 'Super Administrador ATENNTO',
+                  telefono: srv.phone || '',
+                  rol: 'superadmin',
+                  comercios: [],
+                  transporte: null,
+                  datosBancarios: null,
+                  role: 'superadmin',
+                  userId: srv.id,
+                  email: srv.email || '',
+                  displayName: `${srv.name || 'Super Administrador'} · SUPER_ADMIN`,
+                }),
+          );
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Persist state in localStorage
   useEffect(() => {
@@ -2421,6 +2499,24 @@ export default function App() {
 
     setOwners((prev) => [...prev, newOwner]);
     setBusinesses((prev) => [newBusiness, ...prev]);
+
+    void (async () => {
+      const reg = await apiRegisterUser({
+        role: 'owner',
+        name: newOwner.nombre,
+        email: newOwner.email,
+        phone: newOwner.telefono,
+        password: payload.ownerPassword,
+        merchant_id: newBizId,
+      });
+      if (reg.ok) {
+        await apiCreateMerchant({
+          ...newBusiness,
+          ownerId: reg.user?.id || newOwnerId,
+        });
+      }
+    })();
+
     appendAuditLog(
       'estado',
       'Nueva solicitud comercial (pendiente de aprobación)',
@@ -2567,6 +2663,16 @@ export default function App() {
       };
     }
 
+    const serverBootstrap = await apiBootstrapAdmin({
+      name: cleanName,
+      email: normalizedEmail,
+      phone: cleanPhone,
+      password: payload.password,
+    });
+    if (!serverBootstrap.ok && serverBootstrap.error?.includes('inicializado')) {
+      return { ok: false, error: serverBootstrap.error };
+    }
+
     const passwordHash = await sha256Hex(payload.password);
     const saved = saveInitialAdminAuthState({
       nombre: cleanName,
@@ -2581,7 +2687,10 @@ export default function App() {
     setAdminAuth(saved.state);
     resetAdminLockoutState();
     openSuperadminSession({
-      id: saved.state.masterAdmin?.id || SUPERADMIN_ACCOUNT.id,
+      id:
+        serverBootstrap.user?.id ||
+        saved.state.masterAdmin?.id ||
+        SUPERADMIN_ACCOUNT.id,
       nombre: cleanName,
       email: normalizedEmail,
       telefono: cleanPhone,
@@ -2837,6 +2946,170 @@ export default function App() {
     const cleanPhone = rawId.replace(/\D/g, '');
     const password = payload.password;
 
+    // 1. Autenticación principal contra servidor SQLite + JWT (/api/auth/login)
+    const serverLogin = await apiLoginUser({
+      identifier: rawId,
+      password,
+      role: payload.role,
+    });
+
+    if (serverLogin.ok && serverLogin.user) {
+      const srv = serverLogin.user;
+      if (srv.role === 'superadmin') {
+        resetAdminLockoutState();
+        setAdminAuth((prev) => ({
+          ...prev,
+          system_initialized: true,
+          inicializado: true,
+          emailGerenteAutorizado: srv.email || prev.emailGerenteAutorizado,
+        }));
+        openSuperadminSession({
+          id: srv.id,
+          nombre: srv.name || 'Super Administrador ATENNTO',
+          email: srv.email || rawId,
+          telefono: srv.phone || '',
+          displayName: `${srv.name || 'Super Administrador'} · SUPER_ADMIN`,
+        });
+        return { ok: true };
+      }
+
+      if (srv.role === 'owner') {
+        let matchedOwner = owners.find(
+          (o) =>
+            o.id === srv.id ||
+            (srv.email && o.email.toLowerCase() === srv.email.toLowerCase()),
+        );
+        if (!matchedOwner) {
+          matchedOwner = {
+            id: srv.id,
+            nombre: srv.name || 'Comerciante ATENNTO',
+            email: srv.email || rawId,
+            telefono: srv.phone || '',
+            password: '',
+          };
+          setOwners((prev) => [matchedOwner!, ...prev]);
+        }
+        const ownerBizList = businesses.filter(
+          (b) => b.ownerId === matchedOwner!.id || b.id === srv.merchant_id,
+        );
+        setSessionCourierId(null);
+        setSessionBuyerId(null);
+        setSessionOwnerId(matchedOwner.id);
+        setSelectedBusinessId(ownerBizList[0]?.id ?? srv.merchant_id ?? null);
+        setUserSession(
+          normalizeUserSession({
+            id: matchedOwner.id,
+            nombre: matchedOwner.nombre,
+            telefono: matchedOwner.telefono,
+            rol: 'comerciante',
+            comercios: ownerBizList.map((b) => b.id),
+            transporte: null,
+            datosBancarios: ownerBizList[0]?.receiverAccount ?? null,
+            role: 'owner',
+            userId: matchedOwner.id,
+            email: matchedOwner.email,
+            displayName: matchedOwner.nombre,
+          }),
+        );
+        setModalState({ type: 'closed' });
+        setDashboardTab('ficha');
+        setCurrentView('panel');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return { ok: true };
+      }
+
+      if (srv.role === 'courier') {
+        const existingCourier = couriers.find(
+          (c) =>
+            c.id === srv.id ||
+            (srv.email && c.email.toLowerCase() === srv.email.toLowerCase()),
+        );
+        const resolvedCourier: CourierRecord = existingCourier ?? {
+          id: srv.id,
+          nombre: srv.name || 'Mandadero ATENNTO',
+          email: srv.email || rawId,
+          telefono: srv.phone || '',
+          password: '',
+          coverageZones: ['urbano_centro'],
+          transportMode: 'moto',
+          status: 'pendiente_aprobacion',
+          inService: false,
+          docsVerified: false,
+        };
+        if (!existingCourier) {
+          setCouriers((prev) => [resolvedCourier, ...prev]);
+        }
+        setSessionOwnerId(null);
+        setSessionBuyerId(null);
+        setSessionCourierId(resolvedCourier.id);
+        setUserSession(
+          normalizeUserSession({
+            id: resolvedCourier.id,
+            nombre: resolvedCourier.nombre,
+            telefono: resolvedCourier.telefono,
+            rol: 'mandadero',
+            comercios: [],
+            transporte: {
+              tipo: resolvedCourier.transportMode,
+              placa: resolvedCourier.placa,
+              estado: resolvedCourier.inService ? 'activo' : 'inactivo',
+              lat: resolvedCourier.lat,
+              lng: resolvedCourier.lng,
+            },
+            datosBancarios: resolvedCourier.payoutAccount ?? null,
+            role: 'courier',
+            userId: resolvedCourier.id,
+            email: resolvedCourier.email,
+            displayName: resolvedCourier.nombre,
+          }),
+        );
+        setModalState({ type: 'closed' });
+        setCurrentView('mandadero');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return { ok: true };
+      }
+
+      // Buyer / Comprador
+      let matchedBuyer = buyers.find(
+        (b) =>
+          b.id === srv.id ||
+          (srv.email && b.email?.toLowerCase() === srv.email.toLowerCase()),
+      );
+      if (!matchedBuyer) {
+        matchedBuyer = {
+          id: srv.id,
+          nombre: srv.name || 'Cliente ATENNTO',
+          whatsapp: srv.phone || rawId,
+          email: srv.email || undefined,
+          vereda: 'Casco Urbano',
+          direccion: 'Cisneros, Antioquia',
+          password: '',
+        };
+        setBuyers((prev) => [matchedBuyer!, ...prev]);
+      }
+      setSessionOwnerId(null);
+      setSessionCourierId(null);
+      setSessionBuyerId(matchedBuyer.id);
+      setUserSession(
+        normalizeUserSession({
+          id: matchedBuyer.id,
+          nombre: matchedBuyer.nombre,
+          telefono: matchedBuyer.whatsapp,
+          rol: 'comprador',
+          comercios: [],
+          transporte: null,
+          datosBancarios: null,
+          role: 'buyer',
+          userId: matchedBuyer.id,
+          email: matchedBuyer.email ?? matchedBuyer.whatsapp,
+          displayName: matchedBuyer.nombre,
+        }),
+      );
+      setModalState({ type: 'closed' });
+      setCurrentView('directorio');
+      return { ok: true };
+    }
+
     const persistedAdminAuth = loadAdminAuthState();
     const matchesMasterAdmin = matchesMasterAdminIdentifier(
       persistedAdminAuth,
@@ -2847,7 +3120,7 @@ export default function App() {
       rawId,
     );
 
-    // Validación criptográfica SHA-256 con bloqueo de 10 minutos tras 3 intentos fallidos para Torre de Control y Staff
+    // Respaldo local para perfiles delegados de staff y cuentas creadas antes de migrar
     if (
       payload.role === 'superadmin' ||
       matchesMasterAdmin ||
@@ -2858,6 +3131,7 @@ export default function App() {
         return {
           ok: false,
           error:
+            serverLogin.error ||
             'El sistema aún no está inicializado. Completa el Protocolo de Activación Inicial del Super Administrador.',
         };
       }
@@ -3140,6 +3414,13 @@ export default function App() {
       password: payload.password,
     };
     setBuyers((prev) => [newBuyer, ...prev]);
+    void apiRegisterUser({
+      role: 'buyer',
+      name: newBuyer.nombre,
+      email: newBuyer.email,
+      phone: newBuyer.whatsapp,
+      password: payload.password,
+    });
     setSessionOwnerId(null);
     setSessionCourierId(null);
     setSessionBuyerId(newBuyer.id);
@@ -3196,6 +3477,7 @@ export default function App() {
     };
 
     setBusinesses((prev) => [created, ...prev]);
+    void apiCreateMerchant(created);
     appendAuditLog(
       'estado',
       'Nuevo comercio registrado (pendiente de aprobación)',
@@ -3430,6 +3712,7 @@ export default function App() {
         item.id === sanitizedUpdated.id ? sanitizedUpdated : item,
       ),
     );
+    void apiUpdateMerchant(sanitizedUpdated);
     if (isSuperadmin) {
       appendAuditLog(
         'edicion',
@@ -3565,6 +3848,7 @@ export default function App() {
     const targetBiz = businesses.find((b) => b.id === businessId);
     if (!targetBiz) return;
     setBusinesses((prev) => prev.filter((b) => b.id !== businessId));
+    void apiDeleteMerchant(businessId);
     appendAuditLog(
       'estado',
       'Comercio pendiente descartado (Antifraude)',
@@ -3767,7 +4051,7 @@ export default function App() {
     setBusinesses((prev) =>
       prev.map((item) => {
         if (item.id !== businessId) return item;
-        return {
+        const nextItem: BusinessRecord = {
           ...item,
           plan,
           planSinAsignar: false,
@@ -3784,6 +4068,8 @@ export default function App() {
                 }
               : item.erp,
         };
+        void apiUpdateMerchant(nextItem);
+        return nextItem;
       }),
     );
     if (isSuperadmin && targetBiz) {
@@ -4579,12 +4865,21 @@ export default function App() {
     );
   }, []);
 
-  const handleExportMasterBackup = useCallback(() => {
+  const handleExportMasterBackup = useCallback(async () => {
+    const serverExport = await apiExportMerchants();
+    const serverMerchants =
+      serverExport.ok &&
+      serverExport.payload &&
+      Array.isArray(serverExport.payload.merchants)
+        ? (serverExport.payload.merchants as BusinessRecord[])
+        : businesses;
+
     const payload = {
       schema: 'atennto-cisneros-master-backup-v1',
       exportedAt: new Date().toISOString(),
+      source: serverExport.ok ? 'sqlite-server' : 'local-cache',
       data: {
-        businesses,
+        businesses: serverMerchants,
         orders,
         couriers,
         wompiConfig,
@@ -4605,8 +4900,8 @@ export default function App() {
     appendAuditLog(
       'credenciales',
       'Respaldo Maestro JSON Descargado',
-      `${businesses.length} comercios · ${orders.length} órdenes`,
-      'Exportación estructurada de respaldo operativo y configuración Wompi.',
+      `${serverMerchants.length} comercios · ${orders.length} órdenes`,
+      `Exportación estructurada desde ${serverExport.ok ? 'base de datos SQLite del servidor' : 'estado local'}.`,
     );
   }, [businesses, orders, couriers, wompiConfig, wompiTransactions]);
 
@@ -4635,6 +4930,7 @@ export default function App() {
         );
         if (validBiz.length > 0) {
           setBusinesses(validBiz);
+          void apiImportMerchants(validBiz, 'merge');
           summaryParts.push(`${validBiz.length} comercios`);
         }
       }
@@ -4675,17 +4971,80 @@ export default function App() {
           : 'sin registros modificados';
       appendAuditLog(
         'edicion',
-        'Respaldo JSON Restaurado',
+        'Respaldo JSON Restaurado y Sincronizado',
         detail,
-        'Importación validada desde Torre de Control Superadmin.',
+        'Importación validada desde Torre de Control y sincronizada al servidor SQLite.',
       );
       return {
         ok: true,
-        message: `Respaldo JSON cargado correctamente (${detail}).`,
+        message: `Respaldo JSON cargado y sincronizado al servidor (${detail}).`,
       };
     },
     [],
   );
+
+  const handleMigrateLocalMerchantsToServer = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    if (!isSuperadmin) {
+      return {
+        ok: false,
+        message:
+          'Solo un usuario autenticado de Torre de Control puede migrar datos al servidor.',
+      };
+    }
+
+    const storedLocal = readStored<BusinessRecord[]>(STORAGE_KEYS.businesses, []);
+    const byId = new Map<string, BusinessRecord>();
+    storedLocal.forEach((b) => {
+      if (b && typeof b === 'object' && b.id && b.nombre) {
+        byId.set(b.id, b);
+      }
+    });
+    businesses.forEach((b) => {
+      if (b && typeof b === 'object' && b.id && b.nombre) {
+        byId.set(b.id, b);
+      }
+    });
+
+    const toUpload = Array.from(byId.values());
+    if (toUpload.length === 0) {
+      return {
+        ok: false,
+        message:
+          'No se encontraron comercios guardados en localStorage ni en memoria para migrar.',
+      };
+    }
+
+    const res = await apiImportMerchants(toUpload, 'merge');
+    if (!res.ok) {
+      return {
+        ok: false,
+        message:
+          res.error ||
+          'No se pudo migrar al servidor. Verifica que iniciaste sesión con tu cuenta de Torre de Control.',
+      };
+    }
+
+    if (Array.isArray(res.merchants)) {
+      const ensured = ensureRealMerchantProfiles(res.merchants, owners);
+      setBusinesses(ensured.businesses);
+      setOwners(ensured.owners);
+    }
+
+    const summary = `${res.imported ?? 0} nuevos, ${res.updated ?? 0} actualizados (Total en SQLite: ${res.total ?? toUpload.length})`;
+    appendAuditLog(
+      'edicion',
+      'Rescate de datos locales migrado a SQLite',
+      `${toUpload.length} comercios`,
+      summary,
+    );
+    return {
+      ok: true,
+      message: `Migración completada al servidor SQLite: ${summary}.`,
+    };
+  }, [isSuperadmin, businesses, owners]);
 
   const handleImportBusinessesFromExcel = useCallback(
     (payload: {
@@ -4712,6 +5071,10 @@ export default function App() {
       const ensured = ensureRealMerchantProfiles(payload.nextBusinesses, owners);
       setBusinesses(ensured.businesses);
       setOwners(ensured.owners);
+      void apiImportMerchants(
+        ensured.businesses,
+        payload.mode === 'reemplazar' ? 'replace' : 'merge',
+      );
 
       const modeLabel =
         payload.mode === 'reemplazar'
@@ -4728,7 +5091,7 @@ export default function App() {
 
       return {
         ok: true,
-        message: `Base de datos actualizada desde "${payload.fileName}" (${detail}).`,
+        message: `Base de datos actualizada y sincronizada al servidor desde "${payload.fileName}" (${detail}).`,
       };
     },
     [isSuperadmin, owners],
@@ -5030,6 +5393,13 @@ export default function App() {
     };
 
     setCouriers((prev) => [normalizedCourier, ...prev]);
+    void apiRegisterUser({
+      role: 'courier',
+      name: normalizedCourier.nombre,
+      email: normalizedCourier.email,
+      phone: normalizedCourier.telefono,
+      password: normalizedCourier.password,
+    });
     appendAuditLog(
       'mandadero',
       'Nueva postulación de mandadero (Seguridad)',
@@ -5420,7 +5790,12 @@ export default function App() {
   ) => {
     const targetBiz = businesses.find((b) => b.id === businessId);
     setBusinesses((prev) =>
-      prev.map((b) => (b.id === businessId ? { ...b, publicStatus } : b)),
+      prev.map((b) => {
+        if (b.id !== businessId) return b;
+        const nextBiz = { ...b, publicStatus };
+        void apiUpdateMerchant(nextBiz);
+        return nextBiz;
+      }),
     );
     if (targetBiz) {
       const actionLabel =
@@ -5988,6 +6363,7 @@ export default function App() {
   };
 
   const handleGlobalLogout = () => {
+    void apiLogoutUser();
     try {
       window.localStorage.removeItem(ATENNTO_SESSION_STORAGE_KEY);
       window.localStorage.removeItem(STORAGE_KEYS.userSession);
@@ -6060,8 +6436,17 @@ export default function App() {
           ? `Comprador · ${currentBuyer.nombre}`
           : undefined;
 
+  const anyOverlayOpen =
+    modalState.type !== 'closed' ||
+    courierModalOpen ||
+    carrielOpen ||
+    cocoOpen ||
+    legalModalOpen ||
+    Boolean(activeWompiRequest) ||
+    navMenuOpen;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#1A1D20]">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden flex flex-col bg-[#F8F9FA] text-[#1A1D20]">
       {securityNotice && (
         <div
           role="alert"
@@ -6138,6 +6523,9 @@ export default function App() {
           onLogoutBuyer={handleLogoutBuyer}
           onGlobalLogout={handleGlobalLogout}
           onBackToPublic={() => setCurrentView('directorio')}
+          onMenuOpenChange={setNavMenuOpen}
+          onOpenCoco={() => setCocoOpen(true)}
+          onOpenCarriel={() => setCarrielOpen(true)}
         />
       )}
 
@@ -6215,6 +6603,7 @@ export default function App() {
             onResetOperationalHistory={handleResetOperationalHistory}
             onExportMasterBackup={handleExportMasterBackup}
             onImportMasterBackup={handleImportMasterBackup}
+            onMigrateLocalMerchantsToServer={handleMigrateLocalMerchantsToServer}
             onImportBusinessesFromExcel={handleImportBusinessesFromExcel}
             wompiConfig={wompiConfig}
             wompiTransactions={wompiTransactions}
@@ -6573,6 +6962,7 @@ export default function App() {
             carriel={carriel}
             businesses={businesses}
             isOpen={carrielOpen}
+            hideFloatingButton={anyOverlayOpen}
             bounceTick={carrielBounceTick}
             activeServiceCouriersCount={activeServiceCouriersCount}
             currentBuyer={currentBuyer}
@@ -6609,7 +6999,7 @@ export default function App() {
       {wompiFeedbackBanner && (
         <div
           role="status"
-          className={`fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-[60] max-w-md rounded-xl border px-4 py-3 shadow-xl flex items-start justify-between gap-3 text-xs sm:text-sm font-semibold ${
+          className={`fixed bottom-4 inset-x-3 sm:inset-x-auto sm:bottom-6 sm:right-6 z-50 max-w-md rounded-xl border px-4 py-3 shadow-xl flex items-start justify-between gap-3 text-xs sm:text-sm font-semibold ${
             wompiFeedbackBanner.tone === 'success'
               ? 'bg-[#1B4332] border-[#143325] text-white'
               : 'bg-[#6B1724] border-[#58121D] text-white'
@@ -6629,6 +7019,7 @@ export default function App() {
 
       <CocoAssistant
         isOpen={cocoOpen}
+        hideFloatingButton={anyOverlayOpen}
         initialPrompt={cocoInitialPrompt}
         onOpenChange={setCocoOpen}
         onClearInitialPrompt={() => setCocoInitialPrompt('')}

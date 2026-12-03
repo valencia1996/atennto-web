@@ -44,22 +44,22 @@ export function CourierAuthModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="courier-auth-title"
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/50 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/50 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg sm:max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden my-auto shadow-2xl"
+        className="bg-white rounded-2xl border border-slate-200 w-[94vw] max-w-lg sm:max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden my-auto shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-100 p-4 sm:px-6 sm:py-5">
           <div className="space-y-1 min-w-0">
             <AtenntoLogo className="h-7 w-auto" />
-            <p className="text-xs font-bold text-[#1B4332]">
+            <p className="text-xs font-bold text-[#1B4332] break-words">
               Aquí Fue Logística · Red de Mandaderos Verificados
             </p>
             <h2
               id="courier-auth-title"
-              className="font-display text-lg sm:text-xl font-bold text-[#1D3557] leading-snug"
+              className="font-display text-lg sm:text-xl font-bold text-[#1D3557] leading-snug break-words"
             >
               Postúlate como Mandadero en Cisneros y el Nordeste
             </h2>

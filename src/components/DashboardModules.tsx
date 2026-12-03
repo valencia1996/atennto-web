@@ -45,6 +45,7 @@ import {
   normalizeCocoMood,
   type CocoMood,
 } from '../data/cocoAvatars';
+import { parseSafeJsonResponse } from '../utils/apiClient';
 import { ResilientImage } from './ResilientImage';
 import { CocoRubberStamp } from './CocoStamp';
 import { getOrderBreakdown } from '../utils/dispatchRouting';
@@ -958,16 +959,18 @@ export function SalesTabPanel({
           },
         }),
       });
-      const data = (await response.json()) as {
+      const parsed = await parseSafeJsonResponse<{
         reply?: string;
         error?: string;
-      };
-      if (!response.ok || !data.reply) {
-        throw new Error(data.error || 'No fue posible generar la respuesta.');
+      }>(response, 'No fue posible generar la respuesta de COCO Asesor.');
+      if (!parsed.ok || !parsed.data?.reply) {
+        throw new Error(
+          parsed.error || 'No fue posible generar la respuesta.',
+        );
       }
       onUpdateOmnichannelMessage({
         ...msg,
-        cocoDraft: data.reply,
+        cocoDraft: parsed.data.reply,
       });
     } catch (err) {
       setOmniError(
@@ -1812,23 +1815,23 @@ export function CocoAdvisorTabPanel({
           },
         }),
       });
-      const data = (await response.json()) as {
+      const parsed = await parseSafeJsonResponse<{
         reply?: string;
         mood?: unknown;
         error?: string;
-      };
-      if (!response.ok || !data.reply) {
-        throw new Error(data.error || 'No se pudo consultar a COCO Asesor.');
+      }>(response, 'No se pudo consultar a COCO Asesor.');
+      if (!parsed.ok || !parsed.data?.reply) {
+        throw new Error(parsed.error || 'No se pudo consultar a COCO Asesor.');
       }
 
-      const resolvedMood = normalizeCocoMood(data.mood);
+      const resolvedMood = normalizeCocoMood(parsed.data.mood);
       setLastMood(resolvedMood);
       setMessages((prev) => [
         ...prev,
         {
           id: `m-${Date.now()}`,
           role: 'model',
-          text: data.reply as string,
+          text: parsed.data!.reply as string,
           mood: resolvedMood,
         },
       ]);

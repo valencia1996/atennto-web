@@ -255,8 +255,12 @@ interface SuperadminDashboardProps {
   ) => void;
   onPreviewBusiness: (businessId: string) => void;
   onResetOperationalHistory?: () => void;
-  onExportMasterBackup?: () => void;
+  onExportMasterBackup?: () => void | Promise<void>;
   onImportMasterBackup?: (rawJson: string) => { ok: boolean; message: string };
+  onMigrateLocalMerchantsToServer?: () => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
   onImportBusinessesFromExcel?: (payload: {
     nextBusinesses: BusinessRecord[];
     mode: ExcelImportMode;
@@ -444,6 +448,7 @@ export function SuperadminDashboard({
   onResetOperationalHistory,
   onExportMasterBackup,
   onImportMasterBackup,
+  onMigrateLocalMerchantsToServer,
   onImportBusinessesFromExcel,
   wompiConfig,
   wompiTransactions,
@@ -466,6 +471,7 @@ export function SuperadminDashboard({
   const [credentialsMenuOpen, setCredentialsMenuOpen] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [migratingToServer, setMigratingToServer] = useState(false);
   const credentialsMenuRef = useRef<HTMLDivElement | null>(null);
   const jsonBackupInputRef = useRef<HTMLInputElement | null>(null);
   const [calibratingBusinessId, setCalibratingBusinessId] = useState<
@@ -1853,7 +1859,7 @@ export function SuperadminDashboard({
   }, [credentialsMenuOpen]);
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#F8F9FA] pb-20">
+    <div className="min-h-[calc(100dvh-4rem)] bg-[#F8F9FA] pb-20">
       {/* Cabecera Torre de Control Interna */}
       <div className="bg-white border-b border-slate-200">
         <div className="h-1.5 bg-gradient-to-r from-[#6B1724] via-[#1D3557] to-[#1B4332]" />
@@ -1971,17 +1977,42 @@ export function SuperadminDashboard({
                 )
               )}
 
+              {onMigrateLocalMerchantsToServer && (
+                <button
+                  type="button"
+                  disabled={migratingToServer}
+                  onClick={async () => {
+                    setMigratingToServer(true);
+                    try {
+                      const res = await onMigrateLocalMerchantsToServer();
+                      notify(res.message);
+                    } finally {
+                      setMigratingToServer(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap transition-colors"
+                >
+                  <Upload className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {migratingToServer
+                      ? 'Migrando a Servidor...'
+                      : 'Migrar datos locales a Servidor'}
+                  </span>
+                </button>
+              )}
+
               {onExportMasterBackup && (
                 <button
                   type="button"
                   onClick={() => {
-                    onExportMasterBackup();
-                    notify('Respaldo maestro JSON descargado correctamente.');
+                    void Promise.resolve(onExportMasterBackup()).then(() =>
+                      notify('Respaldo maestro JSON descargado correctamente.'),
+                    );
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>Descargar Respaldo JSON</span>
+                  <span>Exportar Respaldo JSON</span>
                 </button>
               )}
 
@@ -2017,7 +2048,7 @@ export function SuperadminDashboard({
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px] whitespace-nowrap"
                   >
                     <Upload className="w-4 h-4" aria-hidden="true" />
-                    <span>Cargar JSON</span>
+                    <span>Importar JSON</span>
                   </button>
                 </>
               )}

@@ -786,24 +786,24 @@ export function MerchantKybAuditPanel({
       {/* Lightbox de inspección documental */}
       {lightboxDoc && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setLightboxDoc(null)}
         >
           <div
-            className="bg-white rounded-xl max-w-3xl w-full p-4 sm:p-5 space-y-3 border border-slate-200 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-xl w-[94vw] max-w-3xl border border-slate-200 max-h-[85dvh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold text-[#6B1724]">
+            <div className="shrink-0 flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-slate-200">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#6B1724] break-words">
                   {lightboxDoc.businessName}
                 </p>
-                <h4 className="font-display text-base font-bold text-[#1D3557]">
+                <h4 className="font-display text-base font-bold text-[#1D3557] break-words leading-snug">
                   {lightboxDoc.title}
                 </h4>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 break-all">
                   {lightboxDoc.capture.fileName}
                 </p>
               </div>
@@ -811,35 +811,37 @@ export function MerchantKybAuditPanel({
                 type="button"
                 onClick={() => setLightboxDoc(null)}
                 aria-label="Cerrar vista previa"
-                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 shrink-0"
               >
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
-            {lightboxDoc.capture.mimeType === 'application/pdf' ? (
-              <div className="space-y-3">
-                <iframe
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              {lightboxDoc.capture.mimeType === 'application/pdf' ? (
+                <div className="space-y-3">
+                  <iframe
+                    src={lightboxDoc.capture.dataUrl}
+                    title={lightboxDoc.title}
+                    className="w-full h-[55dvh] rounded-lg border border-slate-200"
+                  />
+                  <a
+                    href={lightboxDoc.capture.dataUrl}
+                    download={lightboxDoc.capture.fileName}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D3557] text-white text-xs font-semibold"
+                  >
+                    <FileText className="w-4 h-4" aria-hidden="true" />
+                    <span>Descargar PDF adjunto</span>
+                  </a>
+                </div>
+              ) : (
+                <img
                   src={lightboxDoc.capture.dataUrl}
-                  title={lightboxDoc.title}
-                  className="w-full h-[60vh] rounded-lg border border-slate-200"
+                  alt={lightboxDoc.title}
+                  className="w-full max-h-[65dvh] object-contain rounded-lg bg-slate-50 border border-slate-200"
                 />
-                <a
-                  href={lightboxDoc.capture.dataUrl}
-                  download={lightboxDoc.capture.fileName}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1D3557] text-white text-xs font-semibold"
-                >
-                  <FileText className="w-4 h-4" aria-hidden="true" />
-                  <span>Descargar PDF adjunto</span>
-                </a>
-              </div>
-            ) : (
-              <img
-                src={lightboxDoc.capture.dataUrl}
-                alt={lightboxDoc.title}
-                className="w-full max-h-[70vh] object-contain rounded-lg bg-slate-50 border border-slate-200"
-              />
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}

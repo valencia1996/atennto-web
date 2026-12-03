@@ -241,17 +241,17 @@ export function LeadModal({
         onClick={onClose}
       >
         <div
-          className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-xl max-h-[90dvh] flex flex-col overflow-hidden"
+          className="bg-white rounded-2xl w-[94vw] max-w-lg border border-slate-200 shadow-xl max-h-[85dvh] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="shrink-0 flex items-start justify-between gap-4 px-5 py-4 sm:px-6 border-b border-slate-200 bg-white">
+          <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-4 sm:px-6 border-b border-slate-200 bg-white">
             <div className="space-y-1 min-w-0">
-              <p className="text-xs font-semibold text-[#1D3557]">
+              <p className="text-xs font-semibold text-[#1D3557] break-words">
                 Agencia de Software ATENNTO · Cotización a la Medida
               </p>
               <h3
                 id="quote-modal-title"
-                className="font-display text-lg sm:text-xl font-bold text-[#1D3557] truncate"
+                className="font-display text-lg sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
               >
                 {state.subject}
               </h3>
@@ -563,23 +563,23 @@ export function LeadModal({
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-xl max-h-[90dvh] flex flex-col overflow-hidden"
+        className="bg-white rounded-2xl w-[94vw] max-w-lg sm:max-w-2xl border border-slate-200 shadow-xl max-h-[85dvh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 flex items-start justify-between gap-4 px-5 py-4 sm:px-6 border-b border-slate-200 bg-white">
+        <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-4 sm:px-6 border-b border-slate-200 bg-white">
           <div className="space-y-0.5 min-w-0">
-            <p className="text-xs font-bold text-[#6B1724]">
+            <p className="text-xs font-bold text-[#6B1724] break-words">
               Ecosistema ATENNTO · Cisneros y Nordeste
             </p>
             <h3
               id="onboarding-modal-title"
-              className="font-display text-lg sm:text-xl font-bold text-[#1D3557] truncate"
+              className="font-display text-base sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
             >
               {selectedRole === 'superadmin' && adminAuthMode === 'modo_setup_inicial'
                 ? 'Protocolo de Activación Inicial'
                 : 'Inicio de Sesión Universal / Mi Cuenta'}
             </h3>
-            <p className="text-xs sm:text-sm text-slate-600">
+            <p className="text-xs sm:text-sm text-slate-600 break-words">
               {selectedRole === 'superadmin' && adminAuthMode === 'modo_setup_inicial'
                 ? 'Configuración única del Super Administrador Maestro ATENNTO.'
                 : 'Selecciona tu perfil para ingresar con tu correo o teléfono.'}

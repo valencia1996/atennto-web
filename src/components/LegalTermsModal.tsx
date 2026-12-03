@@ -78,23 +78,23 @@ export function LegalTermsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="legal-terms-modal-title"
-      className="fixed inset-0 z-[10000] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl my-auto bg-[#F9F8F6] border border-[#8C4A27]/30 shadow-2xl"
+        className="w-[94vw] max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl my-auto bg-[#F9F8F6] border border-[#8C4A27]/30 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabecera fija + Selector de 3 Pestañas Legales */}
         <header className="shrink-0 bg-[#F9F8F6] border-b border-[#8C4A27]/20 px-4 pt-4 pb-3 sm:px-6 sm:pt-5 sm:pb-3.5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="space-y-1 min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-[#1B4332]">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-[#1B4332] break-words">
                 Cumplimiento Legal ATENNTO · Leyes 1480/2011, 1581/2012 y 124/1994
               </p>
               <h2
                 id="legal-terms-modal-title"
-                className="font-display text-base sm:text-xl font-bold text-[#1D3557] leading-snug"
+                className="font-display text-base sm:text-xl font-bold text-[#1D3557] leading-snug break-words"
               >
                 📜 Términos de Servicio, Exoneración de Transporte y Habeas Data
               </h2>

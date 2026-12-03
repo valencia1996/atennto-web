@@ -15,9 +15,12 @@
 }
 
 @layer base {
-  html {
+  html,
+  body {
     font-family: var(--font-sans);
     scroll-padding-top: 5rem;
+    overflow-x: hidden;
+    max-width: 100%;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -50,13 +53,15 @@
 /* Garantiza altura explícita visible para el mapa público y evita conflictos de Tailwind v4 con tiles de Leaflet */
 #mapa-cisneros {
   width: 100%;
-  height: 70vh;
-  min-height: 500px;
+  height: 70dvh;
+  min-height: 440px;
 }
 
 .leaflet-container {
   font-family: var(--font-sans);
   background: #e5e7eb;
+  isolation: isolate;
+  z-index: 0;
 }
 
 .leaflet-container img.leaflet-tile,

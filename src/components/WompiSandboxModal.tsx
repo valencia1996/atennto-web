@@ -33,14 +33,14 @@ export function WompiSandboxModal({
 
   return (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wompi-sandbox-modal-title"
       onClick={onClose}
     >
       <div
-        className="bg-white border border-slate-200 w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl my-auto shadow-2xl"
+        className="bg-white border border-slate-200 w-[94vw] max-w-lg max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl my-auto shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="shrink-0 bg-[#1D3557] text-white p-4 sm:px-6 sm:py-4 flex items-center justify-between gap-3">
@@ -49,12 +49,12 @@ export function WompiSandboxModal({
               <CreditCard className="w-5 h-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-white/80 truncate">
+              <p className="text-[11px] font-semibold text-white/80 break-words">
                 Wompi Bancolombia · Modo Pruebas (Sandbox)
               </p>
               <h2
                 id="wompi-sandbox-modal-title"
-                className="font-display text-base font-bold truncate"
+                className="font-display text-base font-bold break-words leading-snug"
               >
                 Simulador de Pasarela Digital
               </h2>

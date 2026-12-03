@@ -88,6 +88,7 @@ interface CarrielDrawerProps {
   carriel: CarrielState;
   businesses?: BusinessRecord[];
   isOpen: boolean;
+  hideFloatingButton?: boolean;
   bounceTick: number;
   activeServiceCouriersCount: number;
   currentBuyer: BuyerRecord | null;
@@ -127,10 +128,13 @@ const VEREDAL_ZONES = CISNEROS_DELIVERY_ZONES.filter(
   (z) => z.kind === 'Veredal',
 );
 
+const CARRIEL_FAB_MINIMIZED_KEY = 'atennto_carriel_fab_minimized_v1';
+
 export function CarrielDrawer({
   carriel,
   businesses = [],
   isOpen,
+  hideFloatingButton = false,
   bounceTick,
   activeServiceCouriersCount,
   currentBuyer,
@@ -149,6 +153,22 @@ export function CarrielDrawer({
   onLaunchWompiPayment,
 }: CarrielDrawerProps) {
   const [isBouncing, setIsBouncing] = useState(false);
+  const [fabMinimized, setFabMinimized] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(CARRIEL_FAB_MINIMIZED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleMinimizeFab = () => {
+    setFabMinimized(true);
+    try {
+      window.localStorage.setItem(CARRIEL_FAB_MINIMIZED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Acordeón por bolsillo
   const [expandedPockets, setExpandedPockets] = useState<
@@ -685,44 +705,62 @@ export function CarrielDrawer({
 
   return (
     <>
-      {/* Botón flotante del Carriel Montañero */}
-      <button
-        type="button"
-        onClick={() => onOpenChange(true)}
-        aria-label={`Abrir Carriel (${summary.totalCount} artículos en ${carriel.bolsillos.length} bolsillos)`}
-        className={`fixed bottom-4 left-4 sm:bottom-6 sm:left-6 z-40 inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF6F0] text-[#1D3557] shadow-xl border-2 border-[#6B1724] transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724] ${
-          isBouncing ? 'animate-carriel-bounce' : ''
-        }`}
-      >
-        <span className="relative inline-flex items-center justify-center shrink-0">
-          <CarrielIcon className="w-11 h-10 sm:w-12 sm:h-11" variant="color" />
-          <span
-            aria-hidden="true"
-            className={`absolute -top-1 -right-1.5 min-w-[22px] h-[20px] px-1.5 rounded-[5px] border-[1.5px] border-[#2C1810] text-[11px] font-mono font-extrabold tabular-nums flex items-center justify-center shadow-sm ${
-              summary.totalCount > 0
-                ? 'bg-[#D7382E] text-white'
-                : 'bg-[#1B4332] text-white'
-            }`}
+      {/* Botón flotante del Carriel Montañero (oculto si hay modal/menú abierto o minimizado) */}
+      {!isOpen && !hideFloatingButton && !fabMinimized && (
+        <div
+          className={`fixed bottom-4 left-3 sm:bottom-6 sm:left-6 z-20 inline-flex items-center rounded-full bg-white text-[#1D3557] shadow-xl border-2 border-[#6B1724] transition-transform duration-150 ${
+            isBouncing ? 'animate-carriel-bounce' : ''
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onOpenChange(true)}
+            aria-label={`Abrir Carriel (${summary.totalCount} artículos en ${carriel.bolsillos.length} bolsillos)`}
+            className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 sm:pl-3.5 sm:pr-2.5 sm:py-2 rounded-l-full hover:bg-[#FAF6F0] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724]"
           >
-            {summary.totalCount > 0 ? `+${summary.totalCount}` : '0'}
-          </span>
-        </span>
-        <span className="text-left leading-tight pr-0.5">
-          <span className="block font-display text-xs sm:text-sm font-bold text-[#6B1724] whitespace-nowrap">
-            {summary.totalCount > 0 ? 'Abrir Carriel' : 'Tu Carriel'}
-          </span>
-          <span className="hidden sm:block text-[11px] font-mono font-semibold text-[#1B4332] tabular-nums whitespace-nowrap">
-            {summary.totalCount > 0
-              ? `${formatCop(summary.productsSubtotal)} · ${summary.activePockets.length} bols.`
-              : `${carriel.bolsillos.length} bolsillos listos`}
-          </span>
-        </span>
-      </button>
+            <span className="relative inline-flex items-center justify-center shrink-0">
+              <CarrielIcon
+                className="w-10 h-9 sm:w-12 sm:h-11"
+                variant="color"
+              />
+              <span
+                aria-hidden="true"
+                className={`absolute -top-1 -right-1.5 min-w-[20px] h-[19px] px-1 rounded-[5px] border-[1.5px] border-[#2C1810] text-[10px] font-mono font-extrabold tabular-nums flex items-center justify-center shadow-sm ${
+                  summary.totalCount > 0
+                    ? 'bg-[#D7382E] text-white'
+                    : 'bg-[#1B4332] text-white'
+                }`}
+              >
+                {summary.totalCount > 0 ? `+${summary.totalCount}` : '0'}
+              </span>
+            </span>
+            <span className="text-left leading-tight">
+              <span className="block font-display text-xs sm:text-sm font-bold text-[#6B1724] whitespace-nowrap">
+                {summary.totalCount > 0 ? 'Abrir Carriel' : 'Tu Carriel'}
+              </span>
+              <span className="hidden sm:block text-[11px] font-mono font-semibold text-[#1B4332] tabular-nums whitespace-nowrap">
+                {summary.totalCount > 0
+                  ? `${formatCop(summary.productsSubtotal)} · ${summary.activePockets.length} bols.`
+                  : `${carriel.bolsillos.length} bolsillos listos`}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleMinimizeFab}
+            aria-label="Ocultar botón flotante de Tu Carriel"
+            title="Ocultar botón flotante (puedes abrir Tu Carriel desde el Menú)"
+            className="inline-flex items-center justify-center w-7 h-7 mr-1.5 rounded-full text-slate-500 hover:bg-rose-50 hover:text-[#6B1724] transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Cajón lateral desplegable: Estructura de Fuelles y Tapas por Bolsillos */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="carriel-drawer-title"
@@ -733,19 +771,19 @@ export function CarrielDrawer({
             aria-hidden="true"
           />
 
-          <aside className="w-full max-w-xl bg-[#FAF6F0] h-full flex flex-col border-l border-[#8C4A27]/30 shadow-2xl">
+          <aside className="w-full max-w-xl bg-[#FAF6F0] h-[100dvh] flex flex-col border-l border-[#8C4A27]/30 shadow-2xl">
             {/* Tapa superior del Carriel Montañero con costura artesanal */}
-            <header className="bg-white border-b-2 border-dashed border-[#8C4A27]/35 px-5 py-4 flex items-center justify-between gap-3">
+            <header className="shrink-0 bg-white border-b-2 border-dashed border-[#8C4A27]/35 px-4 sm:px-5 py-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <CarrielIcon className="w-10 h-9 shrink-0" variant="color" />
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-[#5C2E14] truncate">
+                  <p className="text-[11px] font-bold text-[#5C2E14] break-words">
                     Carriel Montañero · {carriel.bolsillos.length} bolsillo(s)
                     dinámico(s)
                   </p>
                   <h2
                     id="carriel-drawer-title"
-                    className="font-display text-lg font-bold text-[#6B1724] truncate"
+                    className="font-display text-base sm:text-lg font-bold text-[#6B1724] break-words leading-snug"
                   >
                     Fuelles y Tapas de tu Carriel
                   </h2>

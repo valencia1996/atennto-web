@@ -695,9 +695,9 @@ export function LocalVirtualView({
     );
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA]">
+    <div className="min-h-[100dvh] bg-[#F8F9FA]">
       {/* Barra superior fija del Local Virtual */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div
           className="h-1 w-full"
           style={{ backgroundColor: brandPrimary }}

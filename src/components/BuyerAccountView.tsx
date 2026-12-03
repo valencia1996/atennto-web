@@ -263,7 +263,7 @@ export function BuyerAccountView({
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] pb-16">
+    <div className="min-h-[100dvh] bg-[#F8F9FA] pb-16">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-6">
         {/* Barra superior de navegación y acciones rápidas */}
         <div className="flex flex-wrap items-center justify-between gap-3">
