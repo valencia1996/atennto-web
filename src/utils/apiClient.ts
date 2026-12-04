@@ -358,3 +358,167 @@ export async function apiAskCoco(
     mood: res.data.mood,
   };
 }
+
+export async function apiAskCocoAdvisor(payload: {
+  message: string;
+  history: Array<{ role: 'user' | 'model'; text: string }>;
+  businessContext: Record<string, unknown>;
+}): Promise<{ ok: boolean; reply?: string; mood?: unknown; error?: string }> {
+  const res = await apiRequest<{
+    reply?: string;
+    mood?: unknown;
+    error?: string;
+  }>('/api/coco/advisor', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok || !res.data || typeof res.data.reply !== 'string' || !res.data.reply.trim()) {
+    return {
+      ok: false,
+      error:
+        res.error ||
+        'COCO Asesor no pudo responder en este momento. Verifica tu sesión e intenta nuevamente.',
+    };
+  }
+
+  return {
+    ok: true,
+    reply: res.data.reply,
+    mood: res.data.mood,
+  };
+}
+
+// ==================== ORDERS & WOMPI INTEGRITY API ====================
+
+export interface ServerOrderItem {
+  merchantId: string;
+  merchantName: string;
+  productId: string;
+  productName: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+}
+
+export interface ServerOrderRecord {
+  id: number;
+  reference: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_address: string;
+  zone: string;
+  items: ServerOrderItem[];
+  subtotal: number;
+  delivery_fee: number;
+  service_fee: number;
+  total: number;
+  payment_method: 'efectivo' | 'transferencia' | 'wompi';
+  status: 'pendiente_despacho' | 'en_camino' | 'entregado' | 'cancelado';
+  payment_status: string;
+  otp_pin?: string;
+  wompi_transaction_id?: string | null;
+  cash_collected?: number | null;
+  business_id?: string | null;
+  buyer_id?: string | null;
+  courier_id?: string | null;
+  created_at: string;
+}
+
+export async function apiCreateOrder(payload: {
+  customer_name: string;
+  customer_phone: string;
+  customer_address: string;
+  zone: string;
+  zones?: string[];
+  packageTier?: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  payment_method: 'efectivo' | 'transferencia' | 'wompi';
+  idempotency_key?: string;
+  items: Array<{ merchantId: string; productId: string; quantity: number }>;
+}): Promise<{
+  ok: boolean;
+  order?: ServerOrderRecord;
+  wompiIntegritySignature?: string | null;
+  idempotentReplay?: boolean;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    order?: ServerOrderRecord;
+    wompiIntegritySignature?: string | null;
+    idempotentReplay?: boolean;
+    error?: string;
+  }>('/api/orders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  return {
+    ok: Boolean(res.ok && res.data?.ok && res.data?.order),
+    order: res.data?.order,
+    wompiIntegritySignature: res.data?.wompiIntegritySignature ?? null,
+    idempotentReplay: Boolean(res.data?.idempotentReplay),
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchOrders(): Promise<{
+  ok: boolean;
+  orders: ServerOrderRecord[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    orders: ServerOrderRecord[];
+    error?: string;
+  }>('/api/orders');
+  if (!res.ok || !res.data || !Array.isArray(res.data.orders)) {
+    return { ok: false, orders: [], error: res.error };
+  }
+  return { ok: true, orders: res.data.orders };
+}
+
+export async function apiConfirmOrderDelivery(
+  reference: string,
+  payload: { otp_pin: string; cash_collected?: number },
+): Promise<{ ok: boolean; order?: ServerOrderRecord; error?: string }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    order?: ServerOrderRecord;
+    error?: string;
+  }>(`/api/orders/${encodeURIComponent(reference)}/confirm-delivery`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    order: res.data?.order,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiGetWompiSignature(reference: string): Promise<{
+  ok: boolean;
+  integrity?: string | null;
+  amountInCents?: number;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    integrity?: string | null;
+    amountInCents?: number;
+    error?: string;
+  }>('/api/wompi/signature', {
+    method: 'POST',
+    body: JSON.stringify({ reference }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    integrity: res.data?.integrity ?? null,
+    amountInCents: res.data?.amountInCents,
+    error: res.error || res.data?.error,
+  };
+}
+

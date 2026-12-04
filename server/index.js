@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -73,6 +74,201 @@ const COCO_RESPONSE_SCHEMA = {
 };
 
 const loginAttemptsMap = new Map();
+
+// Canonical server-side pricing & tariff constants (Cisneros, Antioquia)
+const ATENNTO_CONNECTION_FEE_COP = 1000;
+const CISNEROS_CENTER_COORDS = { lat: 6.5396, lng: -75.0873 };
+
+const CANONICAL_CISNEROS_ZONES = {
+  'urbano-cisneros': {
+    id: 'urbano-cisneros',
+    label: 'Casco urbano de Cisneros',
+    fee: 5000,
+    kind: 'Urbano',
+  },
+  'vereda-el-limon': {
+    id: 'vereda-el-limon',
+    label: 'Vereda El Limón',
+    fee: 8000,
+    kind: 'Veredal',
+  },
+  'vereda-sabaletas': {
+    id: 'vereda-sabaletas',
+    label: 'Vereda Sabaletas',
+    fee: 9000,
+    kind: 'Veredal',
+  },
+  'vereda-la-quiebra': {
+    id: 'vereda-la-quiebra',
+    label: 'Vereda La Quiebra',
+    fee: 12000,
+    kind: 'Veredal',
+  },
+  'vereda-el-silencio': {
+    id: 'vereda-el-silencio',
+    label: 'Vereda El Silencio',
+    fee: 12000,
+    kind: 'Veredal',
+  },
+  'veredas-aledanas': {
+    id: 'veredas-aledanas',
+    label: 'Veredas aledañas / Río Nus',
+    fee: 15000,
+    kind: 'Veredal',
+  },
+};
+
+const CANONICAL_PACKAGE_MULTIPLIERS = {
+  bolsillo: 1.0,
+  mochila: 1.15,
+  mercado: 1.35,
+  carga: 1.65,
+};
+
+const VALID_PAYMENT_METHODS = new Set(['efectivo', 'transferencia', 'wompi']);
+
+function normalizePaymentMethod(raw) {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'efectivo' || val === 'contra_entrega') return 'efectivo';
+  if (val === 'transferencia' || val === 'transferencia_directa') return 'transferencia';
+  if (val === 'wompi' || val === 'pasarela_wompi') return 'wompi';
+  return null;
+}
+
+function parseCopPrice(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  if (typeof raw !== 'string') return 0;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return 0;
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function haversineKm(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function estimateServerRoadDistanceKm(storeCoords, deliveryCoords) {
+  if (
+    !storeCoords ||
+    !deliveryCoords ||
+    !Number.isFinite(deliveryCoords.lat) ||
+    !Number.isFinite(deliveryCoords.lng)
+  ) {
+    return 0;
+  }
+  // Clamp to Cisneros / Nordeste Antioqueno safe geographic envelope
+  if (
+    deliveryCoords.lat < 6.2 ||
+    deliveryCoords.lat > 6.9 ||
+    deliveryCoords.lng < -75.5 ||
+    deliveryCoords.lng > -74.7
+  ) {
+    return 0;
+  }
+  const straight = haversineKm(storeCoords, deliveryCoords);
+  return Number(Math.max(0.25, Math.min(40, straight * 1.3)).toFixed(2));
+}
+
+function calculateServerZoneFee({ baseZoneFee, packageTier, distanceKm }) {
+  const multiplier = CANONICAL_PACKAGE_MULTIPLIERS[packageTier] ?? 1.0;
+  const extraKm =
+    typeof distanceKm === 'number' && Number.isFinite(distanceKm) && distanceKm > 2.2
+      ? Math.min(distanceKm - 2.2, 37.8)
+      : 0;
+  const distanceSurcharge = Math.round((extraKm * 800) / 500) * 500;
+  const subtotalBeforeFactor = baseZoneFee + distanceSurcharge;
+  return Math.round((subtotalBeforeFactor * multiplier) / 500) * 500;
+}
+
+function resolveCanonicalZone(rawZone) {
+  if (typeof rawZone !== 'string' || !rawZone.trim()) {
+    return CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
+  }
+  const cleaned = rawZone.trim();
+  if (CANONICAL_CISNEROS_ZONES[cleaned]) {
+    return CANONICAL_CISNEROS_ZONES[cleaned];
+  }
+  const lower = cleaned.toLowerCase();
+  const byLabel = Object.values(CANONICAL_CISNEROS_ZONES).find(
+    (z) => z.label.toLowerCase() === lower || lower.includes(z.id),
+  );
+  return byLabel || CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
+}
+
+function computeWompiIntegritySignature(reference, amountInCents, currency = 'COP') {
+  const secret =
+    typeof process.env.WOMPI_INTEGRITY_SECRET === 'string'
+      ? process.env.WOMPI_INTEGRITY_SECRET.trim()
+      : '';
+  if (!secret) return null;
+  const payload = `${reference}${amountInCents}${currency}${secret}`;
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+function getNestedProperty(obj, dotPath) {
+  if (!obj || typeof obj !== 'object' || typeof dotPath !== 'string') return '';
+  return dotPath.split('.').reduce((acc, part) => {
+    if (acc && typeof acc === 'object' && Object.prototype.hasOwnProperty.call(acc, part)) {
+      return acc[part];
+    }
+    return '';
+  }, obj);
+}
+
+function verifyWompiEventChecksum(eventBody, headerChecksum) {
+  const eventsSecret =
+    typeof process.env.WOMPI_EVENTS_SECRET === 'string'
+      ? process.env.WOMPI_EVENTS_SECRET.trim()
+      : '';
+  if (!eventsSecret) {
+    return { valid: false, reason: 'WOMPI_EVENTS_SECRET no configurado en el servidor.' };
+  }
+  const properties = Array.isArray(eventBody?.signature?.properties)
+    ? eventBody.signature.properties
+    : [];
+  const providedChecksum = String(
+    eventBody?.signature?.checksum || headerChecksum || '',
+  )
+    .trim()
+    .toLowerCase();
+  if (!providedChecksum || properties.length === 0) {
+    return { valid: false, reason: 'Firma o propiedades del evento Wompi incompletas.' };
+  }
+  const valuesConcat = properties
+    .map((prop) => {
+      const val = getNestedProperty(eventBody.data, prop);
+      return val === undefined || val === null ? '' : String(val);
+    })
+    .join('');
+  const timestamp =
+    eventBody.timestamp !== undefined && eventBody.timestamp !== null
+      ? String(eventBody.timestamp)
+      : '';
+  const computed = crypto
+    .createHash('sha256')
+    .update(`${valuesConcat}${timestamp}${eventsSecret}`)
+    .digest('hex')
+    .toLowerCase();
+
+  const a = Buffer.from(computed, 'utf8');
+  const b = Buffer.from(providedChecksum, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, reason: 'Checksum de webhook Wompi inválido.' };
+  }
+  return { valid: true };
+}
 
 function normalizeEmail(raw) {
   if (typeof raw !== 'string') return '';
@@ -204,12 +400,27 @@ function checkRateLimit(key) {
   return { blocked: false, remainingMs: 0 };
 }
 
+function pruneExpiredLoginAttempts() {
+  const now = Date.now();
+  for (const [k, v] of loginAttemptsMap.entries()) {
+    if (
+      (v.lockedUntil > 0 && v.lockedUntil <= now) ||
+      (v.updatedAt && now - v.updatedAt > ADMIN_LOCKOUT_MS * 3)
+    ) {
+      loginAttemptsMap.delete(k);
+    }
+  }
+}
+
 function recordFailedAttempt(key) {
+  if (loginAttemptsMap.size > 500) {
+    pruneExpiredLoginAttempts();
+  }
   const prev = loginAttemptsMap.get(key) || { count: 0, lockedUntil: 0 };
   const nextCount = prev.count + 1;
   const lockedUntil =
     nextCount >= MAX_ADMIN_FAILED_ATTEMPTS ? Date.now() + ADMIN_LOCKOUT_MS : 0;
-  loginAttemptsMap.set(key, { count: nextCount, lockedUntil });
+  loginAttemptsMap.set(key, { count: nextCount, lockedUntil, updatedAt: Date.now() });
   return { count: nextCount, lockedUntil };
 }
 
@@ -221,6 +432,8 @@ function initDatabase() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const db = new Database(DB_PATH);
   db.pragma('journal_mode = WAL');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
 
   db.exec(`
@@ -254,6 +467,37 @@ function initDatabase() {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference TEXT UNIQUE NOT NULL,
+      customer_name TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      customer_address TEXT NOT NULL,
+      zone TEXT NOT NULL,
+      items_json TEXT NOT NULL,
+      subtotal REAL NOT NULL,
+      delivery_fee REAL NOT NULL,
+      service_fee REAL NOT NULL,
+      total REAL NOT NULL,
+      payment_method TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pendiente_despacho',
+      otp_pin TEXT NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'pendiente',
+      wompi_transaction_id TEXT,
+      cash_collected REAL,
+      otp_attempts INTEGER NOT NULL DEFAULT 0,
+      idempotency_key TEXT UNIQUE,
+      business_id TEXT,
+      buyer_id TEXT,
+      courier_id TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_orders_reference ON orders(reference);
+    CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+    CREATE INDEX IF NOT EXISTS idx_orders_business_id ON orders(business_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_buyer_id ON orders(buyer_id);
   `);
 
   // Optional admin seed exclusively from server environment variables
@@ -402,7 +646,76 @@ export function createAtenntoApp() {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '15mb' }));
+  // Global 512KB JSON limit; bulk merchant endpoints explicitly mount 15MB parser
+  app.use((req, res, next) => {
+    if (
+      req.path === '/api/merchants/import' ||
+      (req.path.startsWith('/api/merchants') &&
+        (req.method === 'POST' || req.method === 'PUT'))
+    ) {
+      return express.json({ limit: '15mb' })(req, res, next);
+    }
+    return express.json({ limit: '512kb' })(req, res, next);
+  });
+
+  // Rate limiters (anti-abuse, anti-brute-force, and Gemini cost protection)
+  const authRateLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        ok: false,
+        error: 'Demasiadas solicitudes de autenticación. Intenta de nuevo en unos minutos.',
+      });
+    },
+  });
+
+  const cocoRateLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      const msg =
+        'COCO está recibiendo muchas consultas desde tu conexión. Espera un par de minutos e intenta de nuevo.';
+      res.status(429).json({
+        ok: false,
+        reply: msg,
+        error: msg,
+      });
+    },
+  });
+
+  const advisorRateLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      const msg =
+        'Has alcanzado temporalmente el límite de consultas a COCO Asesor. Intenta en unos minutos.';
+      res.status(429).json({
+        ok: false,
+        reply: msg,
+        error: msg,
+      });
+    },
+  });
+
+  const orderRateLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        ok: false,
+        error: 'Demasiados intentos de pedido seguidos. Espera un momento antes de volver a intentar.',
+      });
+    },
+  });
 
   // Verify CSRF origin/header when cookie authentication is used on mutating API calls
   function verifyCookieCsrf(req) {
@@ -411,14 +724,14 @@ export function createAtenntoApp() {
       return true;
     }
     if (req.headers['x-requested-with']) return true;
-    const origin = req.headers.origin;
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
       .split(',')[0]
       .trim()
       .toLowerCase();
-    if (!origin || !host) return true;
+    const candidateOrigin = req.headers.origin || req.headers.referer;
+    if (!candidateOrigin || !host) return false;
     try {
-      const originHost = new URL(origin).host.toLowerCase();
+      const originHost = new URL(candidateOrigin).host.toLowerCase();
       return originHost === host;
     } catch {
       return false;
@@ -447,7 +760,7 @@ export function createAtenntoApp() {
     }
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
       if (!decoded || typeof decoded !== 'object' || !decoded.sub) return null;
       const userRow = db
         .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
@@ -534,6 +847,7 @@ export function createAtenntoApp() {
       .prepare('SELECT COUNT(*) AS count FROM users')
       .get();
     res.json({
+      status: 'ok',
       ok: true,
       service: 'atennto-server',
       database: 'sqlite',
@@ -607,20 +921,39 @@ export function createAtenntoApp() {
     const nowIso = new Date().toISOString();
     const id = 'superadmin-atennto';
 
-    db.prepare(
-      `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
-       VALUES (?, 'superadmin', ?, ?, ?, ?, NULL, 'activo', ?)`,
-    ).run(id, name, email, phone, passwordHash, nowIso);
+    const bootstrapTx = db.transaction(() => {
+      const alreadyExists = db
+        .prepare("SELECT id FROM users WHERE LOWER(role) IN ('superadmin', 'admin') LIMIT 1")
+        .get();
+      if (alreadyExists) {
+        return null;
+      }
 
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at)
-       VALUES ('system_initialized', 'true', ?)
-       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`,
-    ).run(nowIso);
+      db.prepare(
+        `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+         VALUES (?, 'superadmin', ?, ?, ?, ?, NULL, 'activo', ?)`,
+      ).run(id, name, email, phone, passwordHash, nowIso);
 
-    const createdUser = sanitizeUser(
-      db.prepare('SELECT * FROM users WHERE id = ?').get(id),
-    );
+      db.prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('system_initialized', 'true', ?)
+         ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`,
+      ).run(nowIso);
+
+      return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    });
+
+    const createdRow = bootstrapTx();
+    if (!createdRow) {
+      res.status(409).json({
+        ok: false,
+        error:
+          'El sistema ya fue inicializado. El registro inicial de Super Administrador está bloqueado permanentemente.',
+      });
+      return;
+    }
+
+    const createdUser = sanitizeUser(createdRow);
     const token = signUserToken(createdUser);
     setAuthCookie(req, res, token);
 
@@ -631,7 +964,7 @@ export function createAtenntoApp() {
     });
   });
 
-  app.post('/api/auth/register', async (req, res) => {
+  app.post('/api/auth/register', authRateLimiter, async (req, res) => {
     const body = req.body || {};
     const rawRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'buyer';
     if (!VALID_ROLES.has(rawRole) || !SELF_REGISTER_ROLES.has(rawRole)) {
@@ -648,10 +981,10 @@ export function createAtenntoApp() {
     const email = normalizeEmail(body.email || '');
     const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    const merchantId =
-      typeof body.merchant_id === 'string' && body.merchant_id.trim()
-        ? body.merchant_id.trim().slice(0, 120)
-        : null;
+    // Security: NEVER accept merchant_id from public registration body.
+    // A user can only be linked to a merchant upon creating one in POST /api/merchants
+    // or via explicit Superadmin assignment in Torre de Control.
+    const merchantId = null;
 
     const hasValidEmail =
       email.length > 0 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -728,7 +1061,48 @@ export function createAtenntoApp() {
     });
   });
 
-  app.post('/api/auth/login', async (req, res) => {
+  // Superadmin-only explicit merchant assignment
+  app.put('/api/admin/users/:id/merchant', requireAdmin, (req, res) => {
+    const userId = String(req.params.id || '').trim();
+    const rawMerchantId =
+      typeof req.body?.merchant_id === 'string' && req.body.merchant_id.trim()
+        ? req.body.merchant_id.trim().slice(0, 120)
+        : null;
+
+    if (!userId) {
+      res.status(400).json({ ok: false, error: 'ID de usuario requerido.' });
+      return;
+    }
+
+    const targetUser = db
+      .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+      .get(userId);
+    if (!targetUser) {
+      res.status(404).json({ ok: false, error: 'Usuario no encontrado.' });
+      return;
+    }
+
+    if (rawMerchantId) {
+      const merchantExists = db
+        .prepare('SELECT id FROM merchants WHERE id = ? LIMIT 1')
+        .get(rawMerchantId);
+      if (!merchantExists) {
+        res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
+        return;
+      }
+    }
+
+    db.prepare('UPDATE users SET merchant_id = ? WHERE id = ?').run(
+      rawMerchantId,
+      userId,
+    );
+    const updatedUser = sanitizeUser(
+      db.prepare('SELECT * FROM users WHERE id = ?').get(userId),
+    );
+    res.json({ ok: true, user: updatedUser });
+  });
+
+  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
     const body = req.body || {};
     const identifier = String(
       body.identifier || body.email || body.phone || '',
@@ -822,8 +1196,41 @@ export function createAtenntoApp() {
     res.json({ ok: true });
   });
 
+  // Strip accidental credential fields and private KYB document captures for public visitors
+  function sanitizeMerchantForResponse(rawObj, { includePrivate = false } = {}) {
+    if (!rawObj || typeof rawObj !== 'object') return rawObj;
+    const {
+      password: _pw,
+      passwordHash: _pwh,
+      password_hash: _pws,
+      secret: _sec,
+      token: _tok,
+      privateKey: _pk,
+      ...rest
+    } = rawObj;
+
+    if (!includePrivate && rest.kyb && typeof rest.kyb === 'object') {
+      const {
+        rutDocument: _rut,
+        counterSelfiePhoto: _selfie,
+        utilityBillPhoto: _bill,
+        ownerCedula: _ced,
+        ownerCedulaIssueDate: _cedDate,
+        legalRepCedula: _repCed,
+        receiverAccount: _acc,
+        accountNumber: _accNum,
+        ...publicKyb
+      } = rest.kyb;
+      rest.kyb = publicKyb;
+    }
+
+    return rest;
+  }
+
   // ==================== MERCHANTS CRUD + IMPORT/EXPORT ====================
   app.get('/api/merchants', (req, res) => {
+    const authUser = extractAuth(req);
+    const admin = Boolean(authUser && isAdminRole(authUser.role));
     const statusFilter =
       typeof req.query.status === 'string' ? req.query.status.trim() : '';
 
@@ -844,11 +1251,23 @@ export function createAtenntoApp() {
       try {
         const parsed = JSON.parse(row.data_json);
         if (parsed && typeof parsed === 'object') {
-          merchants.push({
-            ...parsed,
-            id: parsed.id || row.id,
-            publicStatus: parsed.publicStatus || row.status || 'activo',
-          });
+          const resolvedId = parsed.id || row.id;
+          const canSeePrivate =
+            admin ||
+            Boolean(
+              authUser &&
+                (parsed.ownerId === authUser.id || authUser.merchant_id === resolvedId),
+            );
+          merchants.push(
+            sanitizeMerchantForResponse(
+              {
+                ...parsed,
+                id: resolvedId,
+                publicStatus: parsed.publicStatus || row.status || 'activo',
+              },
+              { includePrivate: canSeePrivate },
+            ),
+          );
         }
       } catch {
         // Skip invalid JSON row
@@ -1028,23 +1447,49 @@ export function createAtenntoApp() {
       return;
     }
 
+    const admin = role === 'superadmin';
     const id =
       typeof merchantInput.id === 'string' && merchantInput.id.trim().length > 0
         ? merchantInput.id.trim().slice(0, 120)
         : `biz-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
 
-    const status =
-      typeof merchantInput.publicStatus === 'string' &&
-      merchantInput.publicStatus.trim()
-        ? merchantInput.publicStatus.trim()
-        : role === 'superadmin'
-          ? 'activo'
-          : 'pendiente_aprobacion';
+    const existingRow = db
+      .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+      .get(id);
+
+    let existingObj = null;
+    if (existingRow) {
+      try {
+        existingObj = JSON.parse(existingRow.data_json);
+      } catch {
+        existingObj = {};
+      }
+      const ownsExisting =
+        existingObj.ownerId === user.id || user.merchant_id === id;
+      if (!admin && !ownsExisting) {
+        res.status(403).json({
+          ok: false,
+          error: 'No tienes permisos para sobrescribir un comercio existente de otro titular.',
+        });
+        return;
+      }
+    }
+
+    const sanitizedInput = sanitizeMerchantForResponse(merchantInput, {
+      includePrivate: true,
+    });
+    const status = admin
+      ? typeof sanitizedInput.publicStatus === 'string' &&
+        sanitizedInput.publicStatus.trim()
+        ? sanitizedInput.publicStatus.trim()
+        : 'activo'
+      : existingRow?.status || 'pendiente_aprobacion';
 
     const record = {
-      ...merchantInput,
+      ...(existingObj || {}),
+      ...sanitizedInput,
       id,
-      ownerId: merchantInput.ownerId || user.id,
+      ownerId: admin ? sanitizedInput.ownerId || user.id : user.id,
       publicStatus: status,
     };
 
@@ -1064,7 +1509,7 @@ export function createAtenntoApp() {
 
     res.status(201).json({
       ok: true,
-      merchant: record,
+      merchant: sanitizeMerchantForResponse(record, { includePrivate: true }),
     });
   });
 
@@ -1105,18 +1550,39 @@ export function createAtenntoApp() {
     }
 
     const body = req.body || {};
-    const patch =
-      body.merchant && typeof body.merchant === 'object' ? body.merchant : body;
+    const patch = sanitizeMerchantForResponse(
+      body.merchant && typeof body.merchant === 'object' ? body.merchant : body,
+      { includePrivate: true },
+    );
 
     const merged = {
       ...(existingObj || {}),
       ...patch,
       id: merchantId,
     };
-    const nextStatus =
+
+    const currentStatus = existingRow?.status || existingObj?.publicStatus || 'pendiente_aprobacion';
+    let nextStatus =
       typeof merged.publicStatus === 'string' && merged.publicStatus.trim()
         ? merged.publicStatus.trim()
-        : existingRow?.status || 'activo';
+        : currentStatus;
+
+    if (!admin) {
+      // Non-admin merchants cannot transfer ownership, upgrade plan, or self-approve restricted statuses
+      merged.ownerId = existingObj?.ownerId || user.id;
+      if (existingObj?.plan) {
+        merged.plan = existingObj.plan;
+      }
+      const restrictedStatuses = new Set([
+        'pendiente_aprobacion',
+        'suspendido',
+        'rechazado',
+      ]);
+      if (restrictedStatuses.has(currentStatus)) {
+        nextStatus = currentStatus;
+      }
+    }
+
     merged.publicStatus = nextStatus;
 
     const nowIso = new Date().toISOString();
@@ -1131,7 +1597,7 @@ export function createAtenntoApp() {
 
     res.json({
       ok: true,
-      merchant: merged,
+      merchant: sanitizeMerchantForResponse(merged, { includePrivate: true }),
     });
   });
 
@@ -1176,14 +1642,576 @@ export function createAtenntoApp() {
     res.json({ ok: true, deletedId: merchantId });
   });
 
+  // ==================== ORDERS (SERVER-AUTHORITATIVE PRICING & OTP) ====================
+  function formatOrderRow(row, { hideOtp = false } = {}) {
+    if (!row) return null;
+    let parsedItems = [];
+    try {
+      parsedItems = JSON.parse(row.items_json || '[]');
+    } catch {
+      parsedItems = [];
+    }
+    return {
+      id: row.id,
+      reference: row.reference,
+      customer_name: row.customer_name,
+      customer_phone: row.customer_phone,
+      customer_address: row.customer_address,
+      zone: row.zone,
+      items: parsedItems,
+      subtotal: Number(row.subtotal),
+      delivery_fee: Number(row.delivery_fee),
+      service_fee: Number(row.service_fee),
+      total: Number(row.total),
+      payment_method: row.payment_method,
+      status: row.status,
+      payment_status: row.payment_status || 'pendiente',
+      wompi_transaction_id: row.wompi_transaction_id || null,
+      cash_collected: row.cash_collected !== null && row.cash_collected !== undefined ? Number(row.cash_collected) : null,
+      business_id: row.business_id || null,
+      buyer_id: row.buyer_id || null,
+      courier_id: row.courier_id || null,
+      created_at: row.created_at,
+      ...(hideOtp ? {} : { otp_pin: row.otp_pin }),
+    };
+  }
+
+  // Create order: strictly recalculates prices, freight, service fee, and OTP on the server
+  app.post('/api/orders', orderRateLimiter, (req, res) => {
+    const authUser = extractAuth(req);
+    const body = req.body || {};
+
+    const customerName =
+      typeof body.customer_name === 'string' ? body.customer_name.trim().slice(0, 120) : '';
+    const customerPhone =
+      typeof body.customer_phone === 'string' ? body.customer_phone.trim().slice(0, 32) : '';
+    const customerAddress =
+      typeof body.customer_address === 'string' ? body.customer_address.trim().slice(0, 240) : '';
+    const paymentMethod = normalizePaymentMethod(body.payment_method);
+    const idempotencyKey =
+      typeof body.idempotency_key === 'string' && body.idempotency_key.trim().length >= 8
+        ? body.idempotency_key.trim().slice(0, 100)
+        : null;
+
+    if (idempotencyKey) {
+      const existingByKey = db
+        .prepare('SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey);
+      if (existingByKey) {
+        const formattedExisting = formatOrderRow(existingByKey);
+        const wompiIntegritySignature =
+          existingByKey.payment_method === 'wompi'
+            ? computeWompiIntegritySignature(
+                existingByKey.reference,
+                Math.round(Number(existingByKey.total) * 100),
+                'COP',
+              )
+            : null;
+        res.status(200).json({
+          ok: true,
+          idempotentReplay: true,
+          order: formattedExisting,
+          wompiIntegritySignature,
+        });
+        return;
+      }
+    }
+
+    if (customerName.length < 2) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa el nombre completo del cliente para registrar el pedido.',
+      });
+      return;
+    }
+    if (normalizePhone(customerPhone).length < 7) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un número de WhatsApp o teléfono válido.',
+      });
+      return;
+    }
+    if (customerAddress.length < 4) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa la dirección o vereda de entrega.',
+      });
+      return;
+    }
+    if (!paymentMethod || !VALID_PAYMENT_METHODS.has(paymentMethod)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Método de pago inválido. Usa efectivo, transferencia o wompi.',
+      });
+      return;
+    }
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 60) {
+      res.status(400).json({
+        ok: false,
+        error: 'El pedido debe contener entre 1 y 60 artículos válidos.',
+      });
+      return;
+    }
+
+    // Resolve each item's REAL price strictly from SQLite merchants catalog
+    const merchantCache = new Map();
+    const resolvedItems = [];
+    let subtotal = 0;
+    let firstStoreCoords = null;
+    const merchantIdsSet = new Set();
+
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        res.status(400).json({ ok: false, error: 'Estructura de artículo inválida.' });
+        return;
+      }
+      const merchantId =
+        typeof rawItem.merchantId === 'string'
+          ? rawItem.merchantId.trim()
+          : typeof rawItem.comercioId === 'string'
+            ? rawItem.comercioId.trim()
+            : '';
+      const productId =
+        typeof rawItem.productId === 'string'
+          ? rawItem.productId.trim()
+          : typeof rawItem.itemId === 'string'
+            ? rawItem.itemId.trim()
+            : '';
+      const quantity = Number.parseInt(String(rawItem.quantity ?? rawItem.cantidad ?? 0), 10);
+
+      if (!merchantId || !productId || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+        res.status(400).json({
+          ok: false,
+          error: 'Cada artículo debe incluir comercio, producto y cantidad válida (1-99).',
+        });
+        return;
+      }
+
+      let merchantObj = merchantCache.get(merchantId);
+      if (!merchantObj) {
+        const merchantRow = db
+          .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+          .get(merchantId);
+        if (!merchantRow) {
+          res.status(400).json({
+            ok: false,
+            error: `El comercio "${merchantId}" no se encuentra registrado en la base de datos activa.`,
+          });
+          return;
+        }
+        const statusLower = String(merchantRow.status || 'activo').toLowerCase();
+        if (statusLower === 'suspendido' || statusLower === 'rechazado') {
+          res.status(400).json({
+            ok: false,
+            error: 'Uno de los comercios seleccionados no está disponible para pedidos en este momento.',
+          });
+          return;
+        }
+        try {
+          merchantObj = JSON.parse(merchantRow.data_json);
+        } catch {
+          res.status(500).json({ ok: false, error: 'Error al leer el catálogo del comercio.' });
+          return;
+        }
+        merchantCache.set(merchantId, merchantObj);
+      }
+
+      const catalog = Array.isArray(merchantObj.catalog) ? merchantObj.catalog : [];
+      const productObj = catalog.find(
+        (c) => c && (String(c.id || '') === productId || String(c.nombre || '') === productId),
+      );
+      if (!productObj) {
+        res.status(400).json({
+          ok: false,
+          error: `El producto "${productId}" no existe en el catálogo oficial de ${merchantObj.nombre || merchantId}.`,
+        });
+        return;
+      }
+
+      const authoritativeUnitPrice = parseCopPrice(productObj.precio);
+      if (authoritativeUnitPrice <= 0) {
+        res.status(400).json({
+          ok: false,
+          error: `El producto "${productObj.nombre || productId}" no tiene un precio COP válido configurado.`,
+        });
+        return;
+      }
+
+      if (!firstStoreCoords) {
+        const lat = Number(merchantObj.lat);
+        const lng = Number(merchantObj.lng);
+        firstStoreCoords =
+          Number.isFinite(lat) && Number.isFinite(lng)
+            ? { lat, lng }
+            : CISNEROS_CENTER_COORDS;
+      }
+
+      merchantIdsSet.add(merchantId);
+      const lineTotal = authoritativeUnitPrice * quantity;
+      subtotal += lineTotal;
+
+      resolvedItems.push({
+        merchantId,
+        merchantName: String(merchantObj.nombre || merchantId),
+        productId: String(productObj.id || productId),
+        productName: String(productObj.nombre || productId),
+        unitPrice: authoritativeUnitPrice,
+        quantity,
+        lineTotal,
+      });
+    }
+
+    // Recalculate delivery fee strictly from canonical Cisneros zones + package tier + safe GPS coords
+    const rawPackageTier =
+      typeof body.packageTier === 'string' ? body.packageTier.trim().toLowerCase() : 'bolsillo';
+    const packageTier = Object.prototype.hasOwnProperty.call(
+      CANONICAL_PACKAGE_MULTIPLIERS,
+      rawPackageTier,
+    )
+      ? rawPackageTier
+      : 'bolsillo';
+
+    const deliveryLat = Number(body.deliveryLat);
+    const deliveryLng = Number(body.deliveryLng);
+    const distanceKm =
+      Number.isFinite(deliveryLat) && Number.isFinite(deliveryLng)
+        ? estimateServerRoadDistanceKm(firstStoreCoords || CISNEROS_CENTER_COORDS, {
+            lat: deliveryLat,
+            lng: deliveryLng,
+          })
+        : 0;
+
+    const rawZonesList =
+      Array.isArray(body.zones) && body.zones.length > 0
+        ? body.zones
+        : [body.zone || 'urbano-cisneros'];
+
+    const uniqueZonesMap = new Map();
+    for (const z of rawZonesList.slice(0, 6)) {
+      const canonicalZone = resolveCanonicalZone(typeof z === 'string' ? z : '');
+      if (!uniqueZonesMap.has(canonicalZone.id)) {
+        uniqueZonesMap.set(canonicalZone.id, canonicalZone);
+      }
+    }
+    const resolvedZones = Array.from(uniqueZonesMap.values());
+    const deliveryFee = resolvedZones.reduce(
+      (acc, z) =>
+        acc +
+        calculateServerZoneFee({
+          baseZoneFee: z.fee,
+          packageTier,
+          distanceKm,
+        }),
+      0,
+    );
+
+    const serviceFee = ATENNTO_CONNECTION_FEE_COP;
+    const total = subtotal + deliveryFee + serviceFee;
+    const zoneLabelSummary = resolvedZones.map((z) => z.label).join(' + ');
+
+    const reference = `AT-ORD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const otpPin = String(crypto.randomInt(1000, 10000));
+    const primaryBusinessId = Array.from(merchantIdsSet)[0] || null;
+    const buyerId = authUser ? authUser.id : null;
+    const initialStatus = 'pendiente_despacho';
+    const initialPaymentStatus = paymentMethod === 'wompi' ? 'pendiente_pasarela' : 'pendiente';
+
+    const insertResult = db
+      .prepare(
+        `INSERT INTO orders (
+          reference, customer_name, customer_phone, customer_address, zone,
+          items_json, subtotal, delivery_fee, service_fee, total,
+          payment_method, status, otp_pin, payment_status, idempotency_key,
+          business_id, buyer_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        reference,
+        customerName,
+        customerPhone,
+        customerAddress,
+        zoneLabelSummary,
+        JSON.stringify(resolvedItems),
+        subtotal,
+        deliveryFee,
+        serviceFee,
+        total,
+        paymentMethod,
+        initialStatus,
+        otpPin,
+        initialPaymentStatus,
+        idempotencyKey,
+        primaryBusinessId,
+        buyerId,
+      );
+
+    const createdRow = db
+      .prepare('SELECT * FROM orders WHERE id = ? LIMIT 1')
+      .get(insertResult.lastInsertRowid);
+
+    const wompiIntegritySignature =
+      paymentMethod === 'wompi'
+        ? computeWompiIntegritySignature(reference, Math.round(total * 100), 'COP')
+        : null;
+
+    res.status(201).json({
+      ok: true,
+      order: formatOrderRow(createdRow),
+      wompiIntegritySignature,
+    });
+  });
+
+  // Role-scoped order listing (zero IDOR, strips OTP for couriers)
+  app.get('/api/orders', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+
+    let rows = [];
+    let hideOtp = false;
+
+    if (role === 'superadmin') {
+      rows = db
+        .prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 200')
+        .all();
+    } else if (role === 'owner') {
+      if (!user.merchant_id) {
+        res.json({ ok: true, orders: [] });
+        return;
+      }
+      rows = db
+        .prepare(
+          'SELECT * FROM orders WHERE business_id = ? ORDER BY id DESC LIMIT 100',
+        )
+        .all(user.merchant_id);
+      hideOtp = true;
+    } else if (role === 'courier') {
+      rows = db
+        .prepare(
+          "SELECT * FROM orders WHERE status IN ('pendiente_despacho', 'en_camino') OR courier_id = ? ORDER BY id DESC LIMIT 100",
+        )
+        .all(user.id);
+      hideOtp = true;
+    } else {
+      rows = db
+        .prepare('SELECT * FROM orders WHERE buyer_id = ? ORDER BY id DESC LIMIT 100')
+        .all(user.id);
+    }
+
+    res.json({
+      ok: true,
+      orders: rows.map((r) => formatOrderRow(r, { hideOtp })),
+    });
+  });
+
+  // Server-side OTP verification + cash reconciliation for delivery confirmation
+  app.post('/api/orders/:reference/confirm-delivery', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+    if (role !== 'courier' && role !== 'superadmin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Solo un mandadero autorizado o la Torre de Control puede confirmar la entrega.',
+      });
+      return;
+    }
+
+    const reference = String(req.params.reference || '').trim();
+    const order = db
+      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+      .get(reference);
+    if (!order) {
+      res.status(404).json({ ok: false, error: 'Pedido no encontrado.' });
+      return;
+    }
+
+    if (order.status === 'entregado') {
+      res.json({ ok: true, alreadyDelivered: true, order: formatOrderRow(order, { hideOtp: true }) });
+      return;
+    }
+    if (order.status === 'cancelado') {
+      res.status(400).json({ ok: false, error: 'Este pedido está cancelado.' });
+      return;
+    }
+    if (Number(order.otp_attempts || 0) >= 5) {
+      res.status(423).json({
+        ok: false,
+        error: 'PIN OTP bloqueado por exceso de intentos fallidos. Contacta a la Torre de Control.',
+      });
+      return;
+    }
+
+    const submittedPin = String(req.body?.otp_pin || '').trim();
+    if (!/^\d{4}$/.test(submittedPin)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa el código PIN OTP de 4 dígitos entregado por el cliente.',
+      });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(String(order.otp_pin || ''), 'utf8');
+    const providedBuf = Buffer.from(submittedPin, 'utf8');
+    const pinMatches =
+      expectedBuf.length === providedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+    if (!pinMatches) {
+      db.prepare('UPDATE orders SET otp_attempts = otp_attempts + 1 WHERE id = ?').run(order.id);
+      res.status(401).json({
+        ok: false,
+        error: 'PIN OTP incorrecto. Solicita al cliente el código de 4 dígitos de su Carriel.',
+      });
+      return;
+    }
+
+    let cashCollected = null;
+    if (order.payment_method === 'efectivo') {
+      const providedCash = Number(req.body?.cash_collected);
+      if (!Number.isFinite(providedCash) || Math.round(providedCash) !== Math.round(Number(order.total))) {
+        res.status(400).json({
+          ok: false,
+          error: `Conciliación de efectivo requerida: debes confirmar el recaudo exacto de $${Math.round(Number(order.total)).toLocaleString('es-CO')} COP.`,
+        });
+        return;
+      }
+      cashCollected = Math.round(providedCash);
+    }
+
+    db.prepare(
+      `UPDATE orders
+       SET status = 'entregado',
+           payment_status = 'aprobado',
+           cash_collected = COALESCE(?, cash_collected),
+           courier_id = COALESCE(courier_id, ?)
+       WHERE id = ?`,
+    ).run(cashCollected, user.id, order.id);
+
+    const updated = db.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').get(order.id);
+    res.json({
+      ok: true,
+      order: formatOrderRow(updated, { hideOtp: true }),
+    });
+  });
+
+  // Wompi integrity signature generator for server-registered orders
+  app.post('/api/wompi/signature', requireAuth, (req, res) => {
+    const reference = String(req.body?.reference || '').trim();
+    if (!reference) {
+      res.status(400).json({ ok: false, error: 'Referencia de pedido requerida.' });
+      return;
+    }
+
+    const order = db
+      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+      .get(reference);
+    if (!order) {
+      res.status(404).json({ ok: false, error: 'Pedido no encontrado.' });
+      return;
+    }
+
+    const user = req.user;
+    if (
+      !isAdminRole(user.role) &&
+      order.buyer_id &&
+      order.buyer_id !== user.id
+    ) {
+      res.status(403).json({ ok: false, error: 'No autorizado para firmar este pedido.' });
+      return;
+    }
+
+    const amountInCents = Math.round(Number(order.total) * 100);
+    const integrity = computeWompiIntegritySignature(order.reference, amountInCents, 'COP');
+    res.json({
+      ok: true,
+      reference: order.reference,
+      amountInCents,
+      currency: 'COP',
+      integrity,
+    });
+  });
+
+  // Wompi server-to-server webhook with SHA-256 checksum verification
+  app.post('/api/wompi/webhook', (req, res) => {
+    const eventBody = req.body || {};
+    const headerChecksum = req.headers['x-event-checksum'];
+    const verification = verifyWompiEventChecksum(eventBody, headerChecksum);
+
+    if (!verification.valid) {
+      res.status(401).json({
+        ok: false,
+        error: verification.reason || 'Firma de webhook Wompi inválida.',
+      });
+      return;
+    }
+
+    const tx = eventBody?.data?.transaction;
+    if (!tx || typeof tx !== 'object') {
+      res.status(400).json({ ok: false, error: 'Payload de transacción Wompi inválido.' });
+      return;
+    }
+
+    const reference = String(tx.reference || '').trim();
+    const txId = String(tx.id || '').trim();
+    const txStatus = String(tx.status || '').toUpperCase();
+    const txAmountInCents = Number(tx.amount_in_cents || 0);
+
+    const order = db
+      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+      .get(reference);
+
+    if (!order) {
+      res.status(200).json({ ok: true, ignored: true, reason: 'Referencia no asociada a una orden Carriel.' });
+      return;
+    }
+
+    const expectedAmountInCents = Math.round(Number(order.total) * 100);
+    if (txStatus === 'APPROVED' && txAmountInCents !== expectedAmountInCents) {
+      db.prepare(
+        `UPDATE orders SET payment_status = 'monto_discrepante', wompi_transaction_id = ? WHERE id = ?`,
+      ).run(txId || null, order.id);
+      res.status(409).json({
+        ok: false,
+        error: 'El monto pagado en Wompi no coincide con el total autorizado en el servidor.',
+      });
+      return;
+    }
+
+    let nextPaymentStatus = order.payment_status;
+    let nextOrderStatus = order.status;
+    if (txStatus === 'APPROVED') {
+      nextPaymentStatus = 'aprobado';
+      if (nextOrderStatus === 'pendiente_despacho') {
+        nextOrderStatus = 'pendiente_despacho';
+      }
+    } else if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
+      nextPaymentStatus = 'rechazado';
+      if (order.status === 'pendiente_despacho') {
+        nextOrderStatus = 'cancelado';
+      }
+    }
+
+    db.prepare(
+      `UPDATE orders
+       SET payment_status = ?, status = ?, wompi_transaction_id = ?
+       WHERE id = ?`,
+    ).run(nextPaymentStatus, nextOrderStatus, txId || order.wompi_transaction_id, order.id);
+
+    res.json({ ok: true, reference, payment_status: nextPaymentStatus });
+  });
+
   // ==================== COCO AI (GEMINI + SQLITE CONTEXT) ====================
   async function handleCocoChat(req, res) {
+    res.type('application/json');
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || !apiKey.trim()) {
+      const msg =
+        'COCO está en mantenimiento temporal mientras el administrador configura el servicio de IA en el servidor.';
       res.status(503).json({
         ok: false,
-        error:
-          'COCO necesita que la variable GEMINI_API_KEY esté configurada en el servidor.',
+        reply: msg,
+        error: msg,
       });
       return;
     }
@@ -1197,9 +2225,11 @@ export function createAtenntoApp() {
           : '';
 
     if (rawMessage.trim().length === 0) {
+      const msg = 'Escribe una pregunta para COCO y con gusto te ayudo en Cisneros.';
       res.status(400).json({
         ok: false,
-        error: 'Escribe una pregunta para COCO.',
+        reply: msg,
+        error: msg,
       });
       return;
     }
@@ -1247,15 +2277,18 @@ export function createAtenntoApp() {
       const parsed = parseStructuredCocoResponse(response.text);
 
       if (!parsed || !parsed.reply) {
+        const msg =
+          'COCO no pudo generar una respuesta en este momento. Intenta nuevamente en unos segundos.';
         res.status(502).json({
           ok: false,
-          error:
-            'COCO no pudo generar una respuesta en este momento. Intenta nuevamente.',
+          reply: msg,
+          error: msg,
         });
         return;
       }
 
       res.json({
+        ok: true,
         reply: parsed.reply,
         mood: parsed.mood,
       });
@@ -1270,34 +2303,40 @@ export function createAtenntoApp() {
         err.status < 600
           ? err.status
           : 500;
-      const message =
-        err instanceof Error ? err.message : 'Error consultando el servicio de IA.';
+      const msg =
+        'No fue posible consultar a COCO en este momento. Intenta nuevamente en unos segundos.';
       res.status(status).json({
         ok: false,
-        error: `No fue posible consultar a COCO: ${message}`,
+        reply: msg,
+        error: msg,
       });
     }
   }
 
-  app.post('/api/coco', handleCocoChat);
-  app.post('/api/coco/chat', handleCocoChat);
+  app.post('/api/coco', cocoRateLimiter, handleCocoChat);
+  app.post('/api/coco/chat', cocoRateLimiter, handleCocoChat);
 
-  app.post('/api/coco/advisor', async (req, res) => {
+  app.post('/api/coco/advisor', advisorRateLimiter, requireAuth, async (req, res) => {
+    res.type('application/json');
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || !apiKey.trim()) {
+      const msg =
+        'COCO Asesor requiere que el servicio de IA esté configurado en el servidor.';
       res.status(503).json({
         ok: false,
-        error:
-          'COCO Asesor requiere que GEMINI_API_KEY esté configurada en el servidor.',
+        reply: msg,
+        error: msg,
       });
       return;
     }
 
     const body = req.body || {};
     if (typeof body.message !== 'string' || body.message.trim().length === 0) {
+      const msg = 'Escribe una consulta para COCO Asesor.';
       res.status(400).json({
         ok: false,
-        error: 'Escribe una consulta para COCO Asesor.',
+        reply: msg,
+        error: msg,
       });
       return;
     }
@@ -1315,7 +2354,10 @@ export function createAtenntoApp() {
       )
       .slice(-12);
 
-    const contextJson = JSON.stringify(body.businessContext ?? {}, null, 2);
+    const contextJson = JSON.stringify(body.businessContext ?? {}, null, 2).slice(
+      0,
+      8000,
+    );
     const advisorInstruction = `Eres "COCO Asesor", consultor estratégico privado de negocios para comerciantes en ATENNTO (Cisneros y Nordeste antioqueño, Colombia).
 - Aconsejas sobre ventas locales, atención omnicanal, inventarios, márgenes y estrategias para atraer vecinos y turistas.
 - Basa tus análisis en los datos reales del comercio inyectados abajo. No inventes cifras.
@@ -1350,13 +2392,15 @@ ${contextJson}`;
       const response = await chat.sendMessage({ message: userMessage });
       const parsed = parseStructuredCocoResponse(response.text);
       if (!parsed || !parsed.reply) {
+        const msg = 'COCO Asesor no pudo responder en este momento.';
         res.status(502).json({
           ok: false,
-          error: 'COCO Asesor no pudo responder en este momento.',
+          reply: msg,
+          error: msg,
         });
         return;
       }
-      res.json({ reply: parsed.reply, mood: parsed.mood });
+      res.json({ ok: true, reply: parsed.reply, mood: parsed.mood });
     } catch (err) {
       console.error('Error en /api/coco/advisor:', err);
       const status =
@@ -1368,11 +2412,12 @@ ${contextJson}`;
         err.status < 600
           ? err.status
           : 500;
-      const message =
-        err instanceof Error ? err.message : 'Error consultando COCO Asesor.';
+      const msg =
+        'No fue posible consultar a COCO Asesor en este momento. Intenta nuevamente.';
       res.status(status).json({
         ok: false,
-        error: `No fue posible consultar a COCO Asesor: ${message}`,
+        reply: msg,
+        error: msg,
       });
     }
   });

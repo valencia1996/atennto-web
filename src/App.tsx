@@ -80,7 +80,6 @@ import {
   type OwnerRecord,
   type ReceiverBankAccount,
   type TransportModeId,
-  type UserRole,
   type UserSession,
   type WalletTransaction,
 } from './data/directory';
@@ -118,7 +117,6 @@ import { CourierAuthModal } from './components/CourierAuthModal';
 import { CourierDashboard } from './components/CourierDashboard';
 import { SuperadminDashboard } from './components/SuperadminDashboard';
 import { BuyerAccountView } from './components/BuyerAccountView';
-import { WompiSandboxModal } from './components/WompiSandboxModal';
 import {
   LegalTermsModal,
   type LegalModalTab,
@@ -132,7 +130,6 @@ import {
   formatShortPlanDate,
   normalizeWompiConfig,
   openOfficialWompiWidget,
-  shouldUseWompiSandbox,
   type MerchantWompiOffer,
   type WompiGatewayConfig,
   type WompiPaymentRequest,
@@ -349,40 +346,12 @@ function runOneTimeCleanWorkspaceReset() {
 
 runOneTimeCleanWorkspaceReset();
 
-function loadBootstrappedMerchantProfiles(): {
-  owners: OwnerRecord[];
-  businesses: BusinessRecord[];
-} {
-  const storedOwners = readStored<OwnerRecord[]>(
-    STORAGE_KEYS.owners,
-    INITIAL_OWNERS,
-  );
-  const storedBusinesses = readStored<BusinessRecord[]>(
-    STORAGE_KEYS.businesses,
-    DIRECTORY_BUSINESSES,
-  );
-  const ensured = ensureRealMerchantProfiles(storedBusinesses, storedOwners);
-  return {
-    owners: ensured.owners,
-    businesses: ensured.businesses,
-  };
-}
-
 export default function App() {
-  const initialProfilesRef = useRef<{
-    owners: OwnerRecord[];
-    businesses: BusinessRecord[];
-  } | null>(null);
-  if (!initialProfilesRef.current) {
-    initialProfilesRef.current = loadBootstrappedMerchantProfiles();
-  }
-
-  const [owners, setOwners] = useState<OwnerRecord[]>(
-    () => initialProfilesRef.current!.owners,
+  const [owners, setOwners] = useState<OwnerRecord[]>(() =>
+    readStored<OwnerRecord[]>(STORAGE_KEYS.owners, INITIAL_OWNERS),
   );
-  const [businesses, setBusinesses] = useState<BusinessRecord[]>(
-    () => initialProfilesRef.current!.businesses,
-  );
+  // Fuente única de verdad para comercios: SQLite (/api/merchants)
+  const [businesses, setBusinesses] = useState<BusinessRecord[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>(() =>
     readStored<OrderRecord[]>(STORAGE_KEYS.orders, INITIAL_ORDERS),
   );
@@ -505,8 +474,6 @@ export default function App() {
   >(() =>
     readStored<WompiTransactionRecord[]>(STORAGE_KEYS.wompiTransactions, []),
   );
-  const [activeWompiRequest, setActiveWompiRequest] =
-    useState<WompiPaymentRequest | null>(null);
   const [wompiFeedbackBanner, setWompiFeedbackBanner] = useState<{
     tone: 'success' | 'error';
     text: string;
@@ -682,16 +649,12 @@ export default function App() {
       ]);
       if (!active) return;
 
-      if (merchantsRes.ok && merchantsRes.merchants.length > 0) {
-        setBusinesses((prevBiz) => {
-          const byId = new Map<string, BusinessRecord>();
-          prevBiz.forEach((b) => byId.set(b.id, b));
-          merchantsRes.merchants.forEach((b) => byId.set(b.id, b));
-          return Array.from(byId.values());
-        });
+      if (merchantsRes.ok) {
+        const serverMerchants = merchantsRes.merchants;
+        setBusinesses(serverMerchants);
         setOwners((prevOwners) => {
           const ensured = ensureRealMerchantProfiles(
-            merchantsRes.merchants,
+            serverMerchants,
             prevOwners,
           );
           return ensured.owners;
@@ -734,25 +697,21 @@ export default function App() {
     };
   }, []);
 
-  // Persist state in localStorage
+  // Persist state in localStorage (strip sensitive password fields before writing)
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.owners, JSON.stringify(owners));
-    } catch {
-      // Ignore storage errors
-    }
-  }, [owners]);
-
-  useEffect(() => {
-    try {
+      const sanitizedOwners = owners.map(({ password: _pw, ...rest }) => ({
+        ...rest,
+        password: '',
+      }));
       window.localStorage.setItem(
-        STORAGE_KEYS.businesses,
-        JSON.stringify(businesses),
+        STORAGE_KEYS.owners,
+        JSON.stringify(sanitizedOwners),
       );
     } catch {
       // Ignore storage errors
     }
-  }, [businesses]);
+  }, [owners]);
 
   useEffect(() => {
     try {
@@ -809,7 +768,14 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.buyers, JSON.stringify(buyers));
+      const sanitizedBuyers = buyers.map(({ password: _pw, ...rest }) => ({
+        ...rest,
+        password: '',
+      }));
+      window.localStorage.setItem(
+        STORAGE_KEYS.buyers,
+        JSON.stringify(sanitizedBuyers),
+      );
     } catch {
       // Ignore storage errors
     }
@@ -832,9 +798,13 @@ export default function App() {
 
   useEffect(() => {
     try {
+      const sanitizedCouriers = couriers.map(({ password: _pw, ...rest }) => ({
+        ...rest,
+        password: '',
+      }));
       window.localStorage.setItem(
         STORAGE_KEYS.couriers,
-        JSON.stringify(couriers),
+        JSON.stringify(sanitizedCouriers),
       );
     } catch {
       // Ignore storage errors
@@ -1540,15 +1510,6 @@ export default function App() {
           setOrders(parsed);
           if (newlyArrived.length > 0) {
             dispatchPushAlertsForOrders(newlyArrived, 'new');
-          }
-        } catch {
-          // Ignore malformed storage payload
-        }
-      } else if (event.key === STORAGE_KEYS.businesses && event.newValue) {
-        try {
-          const parsed = JSON.parse(event.newValue) as BusinessRecord[];
-          if (Array.isArray(parsed)) {
-            setBusinesses(parsed);
           }
         } catch {
           // Ignore malformed storage payload
@@ -4386,7 +4347,9 @@ export default function App() {
     });
 
     const nowTs = Date.now();
-    const carrielBatchCode = `#CR-${Math.floor(1000 + Math.random() * 9000)}`;
+    const carrielBatchCode =
+      payload.serverOrderReference ||
+      `#CR-${Math.floor(1000 + Math.random() * 9000)}`;
     const billedRouteIds = new Set<string>();
     const createdOrders: OrderRecord[] = [];
     const createdWalletTx: WalletTransaction[] = [];
@@ -4464,9 +4427,20 @@ export default function App() {
           : formatCop(productsSubtotal);
       const orderConnectionFee =
         groupIndex === 0
-          ? (payload.connectionFee ?? ATENNTO_CONNECTION_FEE_COP)
+          ? (payload.serverServiceFee ?? payload.connectionFee ?? ATENNTO_CONNECTION_FEE_COP)
           : 0;
-      const totalAmount = productsSubtotal + orderFreight + orderConnectionFee;
+      const authoritativeSubtotal =
+        businessIds.size === 1 && typeof payload.serverSubtotal === 'number'
+          ? payload.serverSubtotal
+          : productsSubtotal;
+      const authoritativeFreight =
+        businessIds.size === 1 && typeof payload.serverDeliveryFee === 'number'
+          ? payload.serverDeliveryFee
+          : orderFreight;
+      const totalAmount =
+        businessIds.size === 1 && typeof payload.serverTotal === 'number'
+          ? payload.serverTotal
+          : authoritativeSubtotal + authoritativeFreight + orderConnectionFee;
 
       const tierConfig = getPackageTierConfig(payload.packageTier);
       const cargoSummary = Array.from(
@@ -4488,7 +4462,7 @@ export default function App() {
         customerAddress: addressParts.join(' · '),
         shortReference: payload.shortReference,
         deliveryZone: Array.from(merchantZones).join(' + '),
-        deliveryFee: orderFreight,
+        deliveryFee: authoritativeFreight,
         cargoType: `${tierConfig.emoji} ${tierConfig.label} · ${cargoSummary || `${totalQty} artículo(s)`}`,
         packageTier: payload.packageTier,
         estimatedMinutes: payload.estimatedMinutes,
@@ -4497,7 +4471,7 @@ export default function App() {
         quantity: totalQty,
         unitPrice,
         unitAmount,
-        productsSubtotal,
+        productsSubtotal: authoritativeSubtotal,
         connectionFee: orderConnectionFee,
         totalAmount,
         paymentMethod: payload.paymentMethod,
@@ -4508,7 +4482,7 @@ export default function App() {
         paidOnDelivery: Boolean(payload.paidOnline),
         paidOnline: Boolean(payload.paidOnline),
         wompiTransactionId: payload.wompiTransactionId,
-        wompiReference: payload.wompiReference,
+        wompiReference: payload.wompiReference || payload.serverOrderReference,
         wompiPaymentMethodType: payload.wompiPaymentMethodType,
         dispatchModel: 'despacho_directo',
         notes: payload.notes,
@@ -4524,7 +4498,7 @@ export default function App() {
         lng: payload.deliveryLng,
         carrielBatchCode,
         bolsillos: merchantPockets,
-        deliveryPin: generateDeliveryOtpPin(),
+        deliveryPin: payload.serverOtpPin || generateDeliveryOtpPin(),
       };
 
       const pocketNamesLabel = merchantPockets
@@ -4626,11 +4600,6 @@ export default function App() {
 
   const handleLaunchWompiPayment = useCallback(
     (request: WompiPaymentRequest) => {
-      if (shouldUseWompiSandbox(wompiConfig)) {
-        setActiveWompiRequest(request);
-        return;
-      }
-
       openOfficialWompiWidget({
         request,
         config: wompiConfig,
@@ -4659,45 +4628,12 @@ export default function App() {
           }
           request.onResult(status, savedTx);
         },
-        onFallbackToSandbox: () => {
-          setActiveWompiRequest(request);
+        onUnavailable: (reason) => {
+          showWompiBanner('error', reason);
         },
       });
     },
-    [wompiConfig],
-  );
-
-  const handleSimulateWompiResult = useCallback(
-    (status: 'APPROVED' | 'DECLINED', paymentMethod: string) => {
-      if (!activeWompiRequest) return;
-      const req = activeWompiRequest;
-      const txId = `WMP-SBX-${Date.now().toString().slice(-6)}`;
-      setActiveWompiRequest(null);
-      const savedTx = buildWompiTransactionRecord({
-        request: req,
-        status,
-        txId,
-        metodoPago: paymentMethod,
-        modo: 'sandbox',
-        config: wompiConfig,
-      });
-      setWompiTransactions((prev) => [savedTx, ...prev]);
-      const cfg = auditSettingsRef.current;
-      if (
-        cfg.autoLogEvents.transaccionesSospechosas &&
-        savedTx.montoCop >= cfg.suspiciousThresholdCop
-      ) {
-        appendAuditLog(
-          'escrow',
-          '⚠️ Alerta: Transacción Wompi sobre umbral sospechoso',
-          `${savedTx.reference || savedTx.id} · ${savedTx.entidadNombre || savedTx.concepto}`,
-          `Pago Sandbox ${savedTx.estado} por ${formatCop(savedTx.montoCop)} superó el umbral de ${formatCop(cfg.suspiciousThresholdCop)} (${savedTx.concepto}).`,
-          { force: true },
-        );
-      }
-      req.onResult(status, savedTx);
-    },
-    [activeWompiRequest, wompiConfig],
+    [wompiConfig, showWompiBanner],
   );
 
   const handlePayMerchantOffer = useCallback(
@@ -5033,6 +4969,13 @@ export default function App() {
       setOwners(ensured.owners);
     }
 
+    // Limpiar clave heredada de localStorage tras confirmar migración en SQLite
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.businesses);
+    } catch {
+      // Ignore storage cleanup errors
+    }
+
     const summary = `${res.imported ?? 0} nuevos, ${res.updated ?? 0} actualizados (Total en SQLite: ${res.total ?? toUpload.length})`;
     appendAuditLog(
       'edicion',
@@ -5042,7 +4985,7 @@ export default function App() {
     );
     return {
       ok: true,
-      message: `Migración completada al servidor SQLite: ${summary}.`,
+      message: `Migración completada al servidor SQLite y copia local depurada: ${summary}.`,
     };
   }, [isSuperadmin, businesses, owners]);
 
@@ -6442,7 +6385,6 @@ export default function App() {
     carrielOpen ||
     cocoOpen ||
     legalModalOpen ||
-    Boolean(activeWompiRequest) ||
     navMenuOpen;
 
   return (
@@ -6981,13 +6923,6 @@ export default function App() {
             onLaunchWompiPayment={handleLaunchWompiPayment}
           />
         )}
-
-      <WompiSandboxModal
-        request={activeWompiRequest}
-        config={wompiConfig}
-        onSimulateResult={handleSimulateWompiResult}
-        onClose={() => setActiveWompiRequest(null)}
-      />
 
       <LegalTermsModal
         isOpen={legalModalOpen}

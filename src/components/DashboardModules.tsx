@@ -19,7 +19,6 @@ import {
   MapPin,
   Clock,
   ShieldCheck,
-  ExternalLink,
   ArrowRight,
 } from 'lucide-react';
 import {
@@ -45,7 +44,7 @@ import {
   normalizeCocoMood,
   type CocoMood,
 } from '../data/cocoAvatars';
-import { parseSafeJsonResponse } from '../utils/apiClient';
+import { apiAskCocoAdvisor } from '../utils/apiClient';
 import { ResilientImage } from './ResilientImage';
 import { CocoRubberStamp } from './CocoStamp';
 import { getOrderBreakdown } from '../utils/dispatchRouting';
@@ -946,31 +945,24 @@ export function SalesTabPanel({
     setOmniError(null);
     setDraftLoadingId(msg.id);
     try {
-      const response = await fetch('/api/coco/advisor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: `Redacta una respuesta corta, cálida (paisa y amable) y vendedora para responder este mensaje que llegó por ${msg.channel} de ${msg.sender}: "${msg.text}"`,
-          businessContext: {
-            nombre: business.nombre,
-            sector: business.sector,
-            horario: business.horario,
-            catalogo: business.catalog?.map((c) => `${c.nombre} (${c.precio})`),
-          },
-        }),
+      const parsed = await apiAskCocoAdvisor({
+        message: `Redacta una respuesta corta, cálida (paisa y amable) y vendedora para responder este mensaje que llegó por ${msg.channel} de ${msg.sender}: "${msg.text}"`,
+        history: [],
+        businessContext: {
+          nombre: business.nombre,
+          sector: business.sector,
+          horario: business.horario,
+          catalogo: business.catalog?.map((c) => `${c.nombre} (${c.precio})`),
+        },
       });
-      const parsed = await parseSafeJsonResponse<{
-        reply?: string;
-        error?: string;
-      }>(response, 'No fue posible generar la respuesta de COCO Asesor.');
-      if (!parsed.ok || !parsed.data?.reply) {
+      if (!parsed.ok || !parsed.reply) {
         throw new Error(
           parsed.error || 'No fue posible generar la respuesta.',
         );
       }
       onUpdateOmnichannelMessage({
         ...msg,
-        cocoDraft: parsed.data.reply,
+        cocoDraft: parsed.reply,
       });
     } catch (err) {
       setOmniError(
@@ -1395,12 +1387,12 @@ export function ErpTabPanel({
 
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState('');
-  const [staffShift, setStaffShift] = useState('Tiempo completo');
+  const staffShift = 'Tiempo completo';
 
   const [invName, setInvName] = useState('');
   const [invStock, setInvStock] = useState('10');
-  const [invMin, setInvMin] = useState('5');
-  const [invUnit, setInvUnit] = useState('unidades');
+  const invMin = '5';
+  const invUnit = 'unidades';
 
   const [accConcept, setAccConcept] = useState('');
   const [accType, setAccType] = useState<'Ingreso' | 'Egreso'>('Ingreso');
@@ -1798,40 +1790,31 @@ export function CocoAdvisorTabPanel({
     setLoading(true);
 
     try {
-      const response = await fetch('/api/coco/advisor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: trimmed,
-          history: historyPayload,
-          businessContext: {
-            nombre: business.nombre,
-            sector: business.sector,
-            plan: business.plan,
-            direccion: business.direccion,
-            catalogo: business.catalog,
-            pedidosRecientes: orders,
-            erp: business.erp,
-          },
-        }),
+      const parsed = await apiAskCocoAdvisor({
+        message: trimmed,
+        history: historyPayload,
+        businessContext: {
+          nombre: business.nombre,
+          sector: business.sector,
+          plan: business.plan,
+          direccion: business.direccion,
+          catalogo: business.catalog,
+          pedidosRecientes: orders,
+          erp: business.erp,
+        },
       });
-      const parsed = await parseSafeJsonResponse<{
-        reply?: string;
-        mood?: unknown;
-        error?: string;
-      }>(response, 'No se pudo consultar a COCO Asesor.');
-      if (!parsed.ok || !parsed.data?.reply) {
+      if (!parsed.ok || !parsed.reply) {
         throw new Error(parsed.error || 'No se pudo consultar a COCO Asesor.');
       }
 
-      const resolvedMood = normalizeCocoMood(parsed.data.mood);
+      const resolvedMood = normalizeCocoMood(parsed.mood);
       setLastMood(resolvedMood);
       setMessages((prev) => [
         ...prev,
         {
           id: `m-${Date.now()}`,
           role: 'model',
-          text: parsed.data!.reply as string,
+          text: parsed.reply as string,
           mood: resolvedMood,
         },
       ]);

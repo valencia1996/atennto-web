@@ -11,8 +11,9 @@ import {
 import { formatCop } from '../data/directory';
 import {
   exportWompiTransactionsCsv,
+  getWompiKeyEnvironment,
+  isValidWompiPublicKey,
   type WompiGatewayConfig,
-  type WompiGatewayMode,
   type WompiTransactionRecord,
 } from '../utils/wompiGateway';
 
@@ -38,14 +39,12 @@ export function WompiGatewayAdminTab({
   onNotify,
 }: WompiGatewayAdminTabProps) {
   const [publicKey, setPublicKey] = useState(config.wompiPublicKey);
-  const [modoPasarela, setModoPasarela] = useState<WompiGatewayMode>(
-    config.modoPasarela,
-  );
   const [comisionPct, setComisionPct] = useState(
     String(config.comisionPorcentaje),
   );
   const [tarifaFija, setTarifaFija] = useState(String(config.tarifaFijaCop));
   const [urlRedireccion, setUrlRedireccion] = useState(config.urlRedireccion);
+  const keyEnv = getWompiKeyEnvironment(config.wompiPublicKey);
 
   const [statusFilter, setStatusFilter] = useState<
     'ALL' | 'APPROVED' | 'DECLINED' | 'PENDING'
@@ -94,8 +93,16 @@ export function WompiGatewayAdminTab({
   const handleSubmitConfig = (e: FormEvent) => {
     e.preventDefault();
     const cleanKey = publicKey.trim();
-    if (!cleanKey) {
-      onNotify?.('Ingresa una llave pública válida de Wompi.');
+    if (/^prv_/i.test(cleanKey)) {
+      onNotify?.(
+        'Seguridad: NUNCA ingreses una llave privada (prv_...) en el navegador. Usa únicamente la llave pública (pub_prod_... o pub_test_...).',
+      );
+      return;
+    }
+    if (!isValidWompiPublicKey(cleanKey)) {
+      onNotify?.(
+        'Ingresa una llave pública válida de Wompi (formato pub_prod_... o pub_test_...).',
+      );
       return;
     }
     const parsedPct = Math.max(0, Math.min(25, Number(comisionPct) || 0));
@@ -105,16 +112,17 @@ export function WompiGatewayAdminTab({
     );
     const nextConfig: WompiGatewayConfig = {
       wompiPublicKey: cleanKey,
-      modoPasarela,
+      modoPasarela: 'produccion',
       moneda: 'COP',
       urlRedireccion:
         urlRedireccion.trim() || `${window.location.origin}/?transaccion=exitosa`,
       comisionPorcentaje: parsedPct,
       tarifaFijaCop: parsedFixed,
     };
+    const nextEnv = getWompiKeyEnvironment(cleanKey);
     onSaveConfig(nextConfig);
     onNotify?.(
-      `Pasarela Wompi actualizada (${nextConfig.modoPasarela === 'produccion' ? 'Producción' : 'Sandbox'} · Comisión ${nextConfig.comisionPorcentaje}% + ${formatCop(nextConfig.tarifaFijaCop)}).`,
+      `Pasarela Wompi actualizada (${nextEnv === 'produccion' ? 'Producción' : 'Pruebas oficiales Wompi'} · Comisión ${nextConfig.comisionPorcentaje}% + ${formatCop(nextConfig.tarifaFijaCop)}).`,
     );
   };
 
@@ -142,24 +150,28 @@ export function WompiGatewayAdminTab({
               💳 Gestión de Pasarela y Transacciones
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              Configura la llave pública, alterna entre Sandbox y Producción y
-              audita los cobros del Carriel Montañero, membresías comerciales y
-              recargas de mandaderos.
+              Configura tu llave pública oficial de Wompi (VITE_WOMPI_PUBLIC_KEY
+              · pub_prod_... o pub_test_...) y audita los cobros del Carriel
+              Montañero, membresías comerciales y recargas de mandaderos.
             </p>
           </div>
 
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border self-start lg:self-auto ${
-              config.modoPasarela === 'produccion'
+              keyEnv === 'produccion'
                 ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/30'
-                : 'bg-amber-50 text-amber-800 border-amber-300'
+                : keyEnv === 'pruebas'
+                  ? 'bg-blue-50 text-[#1D3557] border-[#1D3557]/30'
+                  : 'bg-amber-50 text-amber-800 border-amber-300'
             }`}
           >
             <ShieldCheck className="w-4 h-4" aria-hidden="true" />
             <span>
-              {config.modoPasarela === 'produccion'
-                ? 'Modo Producción Activo'
-                : 'Modo Pruebas (Sandbox)'}
+              {keyEnv === 'produccion'
+                ? 'Wompi Producción Activo'
+                : keyEnv === 'pruebas'
+                  ? 'Wompi Pruebas Activo (Widget Oficial)'
+                  : 'Pendiente Llave Pública Wompi'}
             </span>
           </span>
         </div>
@@ -168,41 +180,21 @@ export function WompiGatewayAdminTab({
           onSubmit={handleSubmitConfig}
           className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 pt-4 border-t border-slate-200"
         >
-          <div className="md:col-span-2 space-y-1">
+          <div className="md:col-span-2 lg:col-span-3 space-y-1">
             <label
               htmlFor="wompi-pub-key"
               className="block text-xs font-bold text-[#1D3557]"
             >
-              Llave Pública Wompi (pub_test_... o pub_prod_...)
+              Llave Pública Wompi (pub_prod_... o pub_test_... · nunca prv_...)
             </label>
             <input
               id="wompi-pub-key"
               type="text"
               value={publicKey}
               onChange={(e) => setPublicKey(e.target.value)}
-              placeholder="pub_test_XyZ123TestKey"
+              placeholder="pub_prod_... o pub_test_..."
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono bg-white"
             />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="wompi-mode-select"
-              className="block text-xs font-bold text-[#1D3557]"
-            >
-              Modo de Pasarela
-            </label>
-            <select
-              id="wompi-mode-select"
-              value={modoPasarela}
-              onChange={(e) =>
-                setModoPasarela(e.target.value as WompiGatewayMode)
-              }
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
-            >
-              <option value="sandbox">Sandbox (Pruebas)</option>
-              <option value="produccion">Producción (Real)</option>
-            </select>
           </div>
 
           <div className="space-y-1">
@@ -427,8 +419,7 @@ export function WompiGatewayAdminTab({
                           {tx.concepto}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          {FLOW_LABELS[tx.tipoFlujo]} ·{' '}
-                          {tx.modo === 'produccion' ? 'Producción' : 'Sandbox'}
+                          {FLOW_LABELS[tx.tipoFlujo]} · Producción
                         </p>
                       </td>
                       <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">

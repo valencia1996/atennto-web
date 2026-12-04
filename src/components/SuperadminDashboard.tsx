@@ -44,7 +44,6 @@ import {
   Tag,
   Trash2,
   TrendingUp,
-  Truck,
   Upload,
   UserCheck,
   Users,
@@ -400,8 +399,6 @@ export function SuperadminDashboard({
   carrielItemsCount,
   businessMetrics,
   sectorSearches,
-  walletTransactions,
-  courierTransactions,
   ratings,
   auditLogs,
   auditSettings,
@@ -5667,10 +5664,12 @@ export function SuperadminDashboard({
           aria-modal="true"
           aria-labelledby="admin-edit-biz-title"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => setEditingBiz(null)}
         >
           <form
             onSubmit={handleSaveAdminEdit}
-            className="bg-white rounded-2xl border border-slate-200 max-w-3xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-7 space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 max-w-3xl w-full max-h-[90dvh] overflow-y-auto p-6 sm:p-7 space-y-5 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
               <div>

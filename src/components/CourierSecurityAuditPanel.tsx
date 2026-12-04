@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -75,6 +75,15 @@ export function CourierSecurityAuditPanel({
     label: string;
     doc: CourierDocumentCapture;
   } | null>(null);
+
+  useEffect(() => {
+    if (!lightboxDoc) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLightboxDoc(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxDoc]);
 
   const completedByCourier = useMemo(() => {
     const map = new Map<string, number>();

@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRightLeft,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Loader2,
   LocateFixed,
   LogOut,
-  MapPin,
   Minus,
   Package,
   Pencil,
@@ -51,6 +52,7 @@ import { CheckoutLocationMap } from './LeafletMapViews';
 import { ResilientImage } from './ResilientImage';
 import { MerchantKybSeal } from './MerchantKybSeal';
 import type { WompiPaymentRequest } from '../utils/wompiGateway';
+import { apiCreateOrder } from '../utils/apiClient';
 
 export interface CarrielFreightRoute {
   zonaId: string;
@@ -81,6 +83,12 @@ export interface CarrielCheckoutPayload {
   wompiTransactionId?: string;
   wompiReference?: string;
   wompiPaymentMethodType?: string;
+  serverOrderReference?: string;
+  serverOtpPin?: string;
+  serverSubtotal?: number;
+  serverDeliveryFee?: number;
+  serverServiceFee?: number;
+  serverTotal?: number;
   buyer: BuyerRecord;
 }
 
@@ -218,6 +226,11 @@ export function CarrielDrawer({
   const [confirmedHighValueCashAddress, setConfirmedHighValueCashAddress] =
     useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const idempotencyKeyRef = useRef<{ signature: string; key: string }>({
+    signature: '',
+    key: '',
+  });
 
   useEffect(() => {
     if (!currentBuyer) return;
@@ -546,8 +559,9 @@ export function CarrielDrawer({
     setRenamingPocketId(null);
   };
 
-  const handleCheckoutSubmit = (e: FormEvent) => {
+  const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg(null);
     if (summary.totalCount === 0) return;
 
@@ -620,87 +634,163 @@ export function CarrielDrawer({
           whatsapp: cleanWhatsapp,
           direccion: cleanAddress,
           vereda: primaryRoute?.zonaLabel ?? CISNEROS_DELIVERY_ZONES[0].label,
-          password: cleanDigits.slice(-4) || '1234',
+          password: '',
         };
 
-    onRegisterOrLoginBuyer(resolvedBuyer, !existingBuyer);
+    // Build minimal server payload: ONLY product IDs + quantities (server recalculates all prices)
+    const serverItems = summary.activePockets.flatMap((pocket) =>
+      pocket.items.map((item) => ({
+        merchantId: item.comercioId,
+        productId: item.productoId,
+        quantity: item.cantidad,
+      })),
+    );
 
-    const basePayload: CarrielCheckoutPayload = {
-      bolsillos: summary.activePockets,
-      freightRoutes: summary.freightRoutes,
-      totalFreight: summary.totalFreight,
-      connectionFee: summary.connectionFee,
-      totalDoorAmount: summary.grandTotal,
-      packageTier: activePackageTier,
-      shortReference: cleanRef || undefined,
-      estimatedMinutes: estimatedEta.totalMin,
-      estimatedDistanceKm: estimatedEta.totalKm,
-      notes: notes.trim() || undefined,
-      deliveryLat,
-      deliveryLng,
-      paymentMethod,
-      cashGivenAmount:
-        paymentMethod === 'contra_entrega' && parsedCashGiven > 0
-          ? parsedCashGiven
-          : undefined,
-      cashChangeAmount:
-        paymentMethod === 'contra_entrega' && parsedCashGiven > 0
-          ? estimatedCashChange
-          : undefined,
-      buyer: resolvedBuyer,
-    };
+    const serverPaymentMethod: 'efectivo' | 'transferencia' | 'wompi' =
+      paymentMethod === 'pasarela_wompi'
+        ? 'wompi'
+        : paymentMethod === 'transferencia_directa'
+          ? 'transferencia'
+          : 'efectivo';
 
-    if (paymentMethod === 'pasarela_wompi' && onLaunchWompiPayment) {
-      const reference = `AT-ORD-${Date.now()}`;
-      const storeNames = Array.from(
-        new Set(
-          summary.activePockets.flatMap((b) =>
-            b.items.map((it) => it.comercioNombre),
-          ),
-        ),
-      );
-      onLaunchWompiPayment({
-        amountCop: summary.grandTotal,
-        subtotalBaseCop: summary.productsSubtotal,
-        reference,
-        concepto: `Pedido Carriel (${summary.totalCount} ítem${summary.totalCount === 1 ? '' : 's'}) · ${storeNames.slice(0, 2).join(', ')}`,
-        tipoFlujo: 'carriel',
-        entidadId: resolvedBuyer.id,
-        entidadNombre: resolvedBuyer.nombre,
-        onResult: (status, savedTx) => {
-          if (status === 'APPROVED') {
-            onConfirmCarrielCheckout({
-              ...basePayload,
-              paidOnline: true,
-              wompiTransactionId: savedTx.id,
-              wompiReference: reference,
-              wompiPaymentMethodType: savedTx.metodoPago,
-            });
-            setNotes('');
-            setShortReference('');
-            setCashBillInput('');
-            setPackageTierOverride(null);
-            setAcceptedCarrielTerms(false);
-            setConfirmedHighValueCashAddress(false);
-            onOpenChange(false);
-          } else {
-            setErrorMsg(
-              `El pago en línea (${reference}) no fue aprobado (${status}). Tu Carriel se mantiene intacto para intentar de nuevo o cambiar a pago contra entrega.`,
-            );
-          }
-        },
-      });
-      return;
+    const routeZoneIds = summary.freightRoutes.map((r) => r.zonaId);
+    const attemptSignature = JSON.stringify({
+      items: serverItems,
+      zones: routeZoneIds,
+      tier: activePackageTier,
+      pm: serverPaymentMethod,
+      addr: cleanAddress,
+      phone: cleanDigits,
+    });
+
+    if (idempotencyKeyRef.current.signature !== attemptSignature) {
+      const randPart =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      idempotencyKeyRef.current = {
+        signature: attemptSignature,
+        key: `carriel-${randPart}`,
+      };
     }
 
-    onConfirmCarrielCheckout(basePayload);
-    setNotes('');
-    setShortReference('');
-    setCashBillInput('');
-    setPackageTierOverride(null);
-    setAcceptedCarrielTerms(false);
-    setConfirmedHighValueCashAddress(false);
-    onOpenChange(false);
+    setIsSubmitting(true);
+    try {
+      const orderRes = await apiCreateOrder({
+        customer_name: cleanName,
+        customer_phone: cleanWhatsapp,
+        customer_address: cleanRef
+          ? `${cleanAddress} (Ref: ${cleanRef})`
+          : cleanAddress,
+        zone: routeZoneIds[0] || 'urbano-cisneros',
+        zones: routeZoneIds,
+        packageTier: activePackageTier,
+        deliveryLat,
+        deliveryLng,
+        payment_method: serverPaymentMethod,
+        idempotency_key: idempotencyKeyRef.current.key,
+        items: serverItems,
+      });
+
+      if (!orderRes.ok || !orderRes.order) {
+        setErrorMsg(
+          orderRes.error ||
+            'No fue posible validar los precios y registrar tu pedido en el servidor. Verifica tu conexión e intenta de nuevo.',
+        );
+        return;
+      }
+
+      const serverOrder = orderRes.order;
+      onRegisterOrLoginBuyer(resolvedBuyer, !existingBuyer);
+
+      const basePayload: CarrielCheckoutPayload = {
+        bolsillos: summary.activePockets,
+        freightRoutes: summary.freightRoutes,
+        totalFreight: serverOrder.delivery_fee,
+        connectionFee: serverOrder.service_fee,
+        totalDoorAmount: serverOrder.total,
+        packageTier: activePackageTier,
+        shortReference: cleanRef || undefined,
+        estimatedMinutes: estimatedEta.totalMin,
+        estimatedDistanceKm: estimatedEta.totalKm,
+        notes: notes.trim() || undefined,
+        deliveryLat,
+        deliveryLng,
+        paymentMethod,
+        cashGivenAmount:
+          paymentMethod === 'contra_entrega' && parsedCashGiven > 0
+            ? parsedCashGiven
+            : undefined,
+        cashChangeAmount:
+          paymentMethod === 'contra_entrega' && parsedCashGiven > 0
+            ? Math.max(0, parsedCashGiven - serverOrder.total)
+            : undefined,
+        serverOrderReference: serverOrder.reference,
+        serverOtpPin: serverOrder.otp_pin,
+        serverSubtotal: serverOrder.subtotal,
+        serverDeliveryFee: serverOrder.delivery_fee,
+        serverServiceFee: serverOrder.service_fee,
+        serverTotal: serverOrder.total,
+        buyer: resolvedBuyer,
+      };
+
+      if (paymentMethod === 'pasarela_wompi' && onLaunchWompiPayment) {
+        const reference = serverOrder.reference;
+        const storeNames = Array.from(
+          new Set(
+            summary.activePockets.flatMap((b) =>
+              b.items.map((it) => it.comercioNombre),
+            ),
+          ),
+        );
+        onLaunchWompiPayment({
+          amountCop: serverOrder.total,
+          subtotalBaseCop: serverOrder.subtotal,
+          reference,
+          concepto: `Pedido Carriel (${summary.totalCount} ítem${summary.totalCount === 1 ? '' : 's'}) · ${storeNames.slice(0, 2).join(', ')}`,
+          tipoFlujo: 'carriel',
+          entidadId: resolvedBuyer.id,
+          entidadNombre: resolvedBuyer.nombre,
+          integritySignature: orderRes.wompiIntegritySignature ?? null,
+          onResult: (status, savedTx) => {
+            if (status === 'APPROVED') {
+              onConfirmCarrielCheckout({
+                ...basePayload,
+                paidOnline: true,
+                wompiTransactionId: savedTx.id,
+                wompiReference: reference,
+                wompiPaymentMethodType: savedTx.metodoPago,
+              });
+              idempotencyKeyRef.current = { signature: '', key: '' };
+              setNotes('');
+              setShortReference('');
+              setCashBillInput('');
+              setPackageTierOverride(null);
+              setAcceptedCarrielTerms(false);
+              setConfirmedHighValueCashAddress(false);
+              onOpenChange(false);
+            } else {
+              setErrorMsg(
+                `El pago en línea (${reference}) no fue aprobado (${status}). Tu Carriel se mantiene intacto para intentar de nuevo o cambiar a pago contra entrega.`,
+              );
+            }
+          },
+        });
+        return;
+      }
+
+      onConfirmCarrielCheckout(basePayload);
+      idempotencyKeyRef.current = { signature: '', key: '' };
+      setNotes('');
+      setShortReference('');
+      setCashBillInput('');
+      setPackageTierOverride(null);
+      setAcceptedCarrielTerms(false);
+      setConfirmedHighValueCashAddress(false);
+      onOpenChange(false);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -757,50 +847,86 @@ export function CarrielDrawer({
         </div>
       )}
 
-      {/* Cajón lateral desplegable: Estructura de Fuelles y Tapas por Bolsillos */}
+      {/* Vista de Página Completa del Carriel Montañero (w-full min-h-[100dvh]) */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 w-full min-h-[100dvh] h-[100dvh] bg-[#FAF6F0] flex flex-col overflow-hidden"
           role="dialog"
           aria-modal="true"
           aria-labelledby="carriel-drawer-title"
         >
-          <div
-            className="flex-1"
-            onClick={() => onOpenChange(false)}
-            aria-hidden="true"
-          />
-
-          <aside className="w-full max-w-xl bg-[#FAF6F0] h-[100dvh] flex flex-col border-l border-[#8C4A27]/30 shadow-2xl">
-            {/* Tapa superior del Carriel Montañero con costura artesanal */}
-            <header className="shrink-0 bg-white border-b-2 border-dashed border-[#8C4A27]/35 px-4 sm:px-5 py-4 flex items-center justify-between gap-3">
+          {/* Barra superior fija con navegación de regreso a la tienda */}
+          <header className="shrink-0 bg-white border-b-2 border-dashed border-[#8C4A27]/35 shadow-xs">
+            <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-3 sm:py-3.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <CarrielIcon className="w-10 h-9 shrink-0" variant="color" />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-[#5C2E14] break-words">
-                    Carriel Montañero · {carriel.bolsillos.length} bolsillo(s)
-                    dinámico(s)
-                  </p>
-                  <h2
-                    id="carriel-drawer-title"
-                    className="font-display text-base sm:text-lg font-bold text-[#6B1724] break-words leading-snug"
-                  >
-                    Fuelles y Tapas de tu Carriel
-                  </h2>
+                <button
+                  type="button"
+                  onClick={() => onOpenChange(false)}
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-bold transition-colors shadow-xs shrink-0 min-h-[40px]"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Volver a la tienda</span>
+                </button>
+
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CarrielIcon
+                    className="w-9 h-8 sm:w-10 sm:h-9 shrink-0 hidden sm:block"
+                    variant="color"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-[#5C2E14] truncate">
+                      Carriel Montañero · {carriel.bolsillos.length} bolsillo(s)
+                    </p>
+                    <h2
+                      id="carriel-drawer-title"
+                      className="font-display text-sm sm:text-lg font-bold text-[#6B1724] truncate leading-snug"
+                    >
+                      Tu Carriel y Confirmación de Pedido
+                    </h2>
+                  </div>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onOpenChange(false)}
-                aria-label="Cerrar Tu Carriel"
-                className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors shrink-0"
-              >
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </header>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {summary.totalCount > 0 && (
+                  <div className="hidden md:flex flex-col items-end text-right pr-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      {summary.totalCount} ítem{summary.totalCount === 1 ? '' : 's'} en Carriel
+                    </span>
+                    <span className="font-mono text-sm font-bold text-[#1B4332] tabular-nums">
+                      {formatCop(summary.grandTotal)}
+                    </span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenChange(false)}
+                  aria-label="Cerrar Tu Carriel"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors shrink-0"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </header>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Cuerpo principal en pantalla completa con cuadrícula responsiva de 2 columnas */}
+          <div className="flex-1 overflow-y-auto overscroll-contain">
+            <div
+              className={`max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 pb-16 ${
+                summary.totalCount > 0
+                  ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                  : 'max-w-3xl space-y-4'
+              }`}
+            >
+              {/* Columna izquierda: Bolsillos, artículos, datos de entrega, empaque y GPS */}
+              <div
+                className={
+                  summary.totalCount > 0
+                    ? 'lg:col-span-7 space-y-5'
+                    : 'space-y-4'
+                }
+              >
               {/* Barra superior de control: "+ Coser nuevo bolsillo" */}
               <div className="bg-white border border-[#8C4A27]/25 rounded-xl p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1693,11 +1819,17 @@ export function CarrielDrawer({
                       )}
                     </div>
                   </div>
+                </form>
+              )}
+              </div>
 
-                  {/* Selector de Método de Pago: Puerta vs Wompi en Línea */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              {/* Columna derecha fija en escritorio: Método de Pago, Desglose y Confirmación sin recortes */}
+              {summary.totalCount > 0 && (
+                <aside className="lg:col-span-5 lg:sticky lg:top-6 space-y-4">
+                  {/* Selector de Método de Pago: Efectivo OTP, Transferencia WhatsApp o Wompi */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3 shadow-xs">
                     <div>
-                      <span className="block text-xs font-bold text-[#1D3557]">
+                      <span className="block text-sm font-bold text-[#1D3557]">
                         Método de Pago (Puerta o en Línea vía Wompi)
                       </span>
                       <p className="text-[11px] text-slate-500">
@@ -1894,7 +2026,8 @@ export function CarrielDrawer({
                         </div>
                         <p className="text-[11px] text-slate-600 mt-0.5">
                           Transfieres directo al comercio o mandadero al recibir
-                          tu pedido en la puerta y muestras el comprobante.
+                          tu pedido y compartes tu comanda y comprobante por
+                          WhatsApp.
                         </p>
                       </button>
 
@@ -1929,164 +2062,184 @@ export function CarrielDrawer({
                     </div>
                   </div>
 
-                  {errorMsg && (
-                    <p
-                      role="alert"
-                      className="text-xs sm:text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-lg px-3.5 py-2.5"
-                    >
-                      {errorMsg}
-                    </p>
-                  )}
-                </form>
-              )}
-            </div>
-
-            {/* Desglose transparente de la comanda y botón de Enrutamiento Inteligente en 1 Clic */}
-            {summary.totalCount > 0 && (
-              <footer className="bg-white border-t-2 border-dashed border-[#8C4A27]/35 p-5 space-y-3">
-                <div className="space-y-1.5 text-xs sm:text-sm">
-                  <div className="flex justify-between gap-2 text-slate-700">
-                    <span>
-                      Valor productos{' '}
-                      <span className="text-[11px] text-[#1B4332] font-semibold">
-                        (100% al comercio)
-                      </span>
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold text-[#1D3557] shrink-0">
-                      {formatCop(summary.productsSubtotal)}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex justify-between gap-2 text-slate-700">
-                      <span>
-                        Flete y transporte{' '}
-                        <span className="text-[11px] text-slate-500">
-                          (al mandadero Aquí Fue)
-                        </span>
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-[#1D3557] shrink-0">
-                        {formatCop(summary.totalFreight)}
+                  {/* Resumen de Compra y Botón de Confirmación */}
+                  <div className="bg-white border-2 border-dashed border-[#8C4A27]/35 rounded-xl p-4 sm:p-5 space-y-3.5 shadow-sm">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <h3 className="font-display text-sm sm:text-base font-bold text-[#6B1724]">
+                        Resumen de tu pedido
+                      </h3>
+                      <span className="text-[11px] font-semibold text-[#1B4332] bg-emerald-50 border border-[#1B4332]/20 px-2 py-0.5 rounded-md">
+                        Precios verificados en servidor
                       </span>
                     </div>
-                    {summary.freightRoutes.map((route) => (
-                      <div
-                        key={route.zonaId}
-                        className="flex justify-between text-[11px] text-slate-500 pl-3"
-                      >
-                        <span className="truncate pr-2">
-                          • {route.kind}: {route.zonaLabel} (
-                          {route.pocketNames.join(', ')})
+
+                    <div className="space-y-2 text-xs sm:text-sm">
+                      <div className="flex justify-between gap-2 text-slate-700">
+                        <span>
+                          Valor productos{' '}
+                          <span className="text-[11px] text-[#1B4332] font-semibold">
+                            (100% al comercio)
+                          </span>
                         </span>
-                        <span className="font-mono tabular-nums shrink-0">
-                          {formatCop(route.fee)}
+                        <span className="font-mono tabular-nums font-semibold text-[#1D3557] shrink-0">
+                          {formatCop(summary.productsSubtotal)}
                         </span>
                       </div>
-                    ))}
-                  </div>
 
-                  <div className="flex justify-between gap-2 text-slate-700">
-                    <span>
-                      Tarifa de Conexión Tecnológica ATENNTO
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold text-[#6B1724] shrink-0">
-                      {formatCop(summary.connectionFee)}
-                    </span>
-                  </div>
+                      <div className="space-y-1">
+                        <div className="flex justify-between gap-2 text-slate-700">
+                          <span>
+                            Flete y transporte{' '}
+                            <span className="text-[11px] text-slate-500">
+                              (al mandadero Aquí Fue)
+                            </span>
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-[#1D3557] shrink-0">
+                            {formatCop(summary.totalFreight)}
+                          </span>
+                        </div>
+                        {summary.freightRoutes.map((route) => (
+                          <div
+                            key={route.zonaId}
+                            className="flex justify-between text-[11px] text-slate-500 pl-3"
+                          >
+                            <span className="truncate pr-2">
+                              • {route.kind}: {route.zonaLabel} (
+                              {route.pocketNames.join(', ')})
+                            </span>
+                            <span className="font-mono tabular-nums shrink-0">
+                              {formatCop(route.fee)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
 
-                  <div className="flex justify-between items-baseline pt-2 border-t border-slate-200">
-                    <div>
-                      <span className="block font-bold text-[#1D3557]">
-                        {paymentMethod === 'pasarela_wompi'
-                          ? 'TOTAL A PAGAR CON WOMPI'
-                          : 'TOTAL A PAGAR EN LA PUERTA'}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        {paymentMethod === 'pasarela_wompi'
-                          ? 'Pago seguro en línea (Nequi, PSE o Tarjetas vía Wompi)'
-                          : paymentMethod === 'contra_entrega'
-                            ? parsedCashGiven > 0 && !isCashInsufficient
-                              ? `Efectivo · Pagas con ${formatCop(parsedCashGiven)} (cambio ${formatCop(estimatedCashChange)})`
-                              : 'Efectivo contra entrega rural'
-                            : 'Transferencia directa Nequi / Bancolombia al entregar'}
-                      </span>
+                      <div className="flex justify-between gap-2 text-slate-700">
+                        <span>Tarifa de Conexión Tecnológica ATENNTO</span>
+                        <span className="font-mono tabular-nums font-semibold text-[#6B1724] shrink-0">
+                          {formatCop(summary.connectionFee)}
+                        </span>
+                      </div>
+
+                      <div className="flex justify-between items-baseline pt-2.5 border-t border-slate-200">
+                        <div>
+                          <span className="block font-bold text-[#1D3557]">
+                            {paymentMethod === 'pasarela_wompi'
+                              ? 'TOTAL A PAGAR CON WOMPI'
+                              : 'TOTAL A PAGAR EN LA PUERTA'}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {paymentMethod === 'pasarela_wompi'
+                              ? 'Pago seguro en línea (Nequi, PSE o Tarjetas vía Wompi)'
+                              : paymentMethod === 'contra_entrega'
+                                ? parsedCashGiven > 0 && !isCashInsufficient
+                                  ? `Efectivo · Pagas con ${formatCop(parsedCashGiven)} (cambio ${formatCop(estimatedCashChange)})`
+                                  : 'Efectivo contra entrega rural con PIN OTP'
+                                : 'Transferencia directa Nequi / Bancolombia con comanda a WhatsApp'}
+                          </span>
+                        </div>
+                        <span className="font-mono text-xl font-bold text-[#1B4332] tabular-nums shrink-0">
+                          {formatCop(summary.grandTotal)}
+                        </span>
+                      </div>
                     </div>
-                    <span className="font-mono text-lg font-bold text-[#1B4332] tabular-nums shrink-0">
-                      {formatCop(summary.grandTotal)}
-                    </span>
+
+                    {/* Casilla legal obligatoria (Términos y Ley 1581) antes de confirmar */}
+                    <div
+                      className={`rounded-xl border p-3 transition-colors ${
+                        errorMsg && !acceptedCarrielTerms
+                          ? 'bg-rose-50 border-[#6B1724] ring-1 ring-[#6B1724]/30'
+                          : 'bg-[#F9F8F6] border-[#8C4A27]/30'
+                      }`}
+                    >
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          required
+                          checked={acceptedCarrielTerms}
+                          onChange={(e) => {
+                            setAcceptedCarrielTerms(e.target.checked);
+                            if (e.target.checked && errorMsg) setErrorMsg(null);
+                          }}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-400 text-[#6B1724] focus:ring-[#6B1724] shrink-0"
+                        />
+                        <span className="text-[11px] sm:text-xs text-slate-700 leading-snug">
+                          Acepto los{' '}
+                          <button
+                            type="button"
+                            onClick={() => window.abrirModalTerminos?.('general')}
+                            className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+                          >
+                            Términos y Condiciones
+                          </button>{' '}
+                          y autorizo el tratamiento de mis datos personales según la{' '}
+                          <button
+                            type="button"
+                            onClick={() => window.abrirModalTerminos?.('pqrs')}
+                            className="font-bold text-[#1B4332] underline hover:text-[#6B1724]"
+                          >
+                            Ley 1581
+                          </button>{' '}
+                          para despachar este pedido. *
+                        </span>
+                      </label>
+                    </div>
+
+                    {errorMsg && (
+                      <p
+                        role="alert"
+                        className="text-xs sm:text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/30 rounded-lg px-3.5 py-2.5 font-semibold"
+                      >
+                        {errorMsg}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      form="carriel-checkout-form"
+                      disabled={isSubmitting}
+                      className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl text-white text-sm sm:text-base font-bold transition-colors shadow-sm min-h-[52px] disabled:opacity-65 disabled:cursor-not-allowed ${
+                        paymentMethod === 'pasarela_wompi'
+                          ? 'bg-[#1D3557] hover:bg-[#152843]'
+                          : 'bg-[#6B1724] hover:bg-[#58121D]'
+                      }`}
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2
+                            className="w-4 h-4 animate-spin shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Validando pedido en servidor...</span>
+                        </>
+                      ) : (
+                        <span>
+                          {paymentMethod === 'pasarela_wompi'
+                            ? '💳 Pagar en Línea con Wompi'
+                            : paymentMethod === 'transferencia_directa'
+                              ? '📲 Confirmar Pedido y Transferencia'
+                              : '🚀 Confirmar y Enviar Despacho'}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenChange(false)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Seguir agregando productos</span>
+                    </button>
                   </div>
-                </div>
-
-                {/* Casilla legal obligatoria (Términos y Ley 1581) antes de confirmar */}
-                <div
-                  className={`rounded-xl border p-3 transition-colors ${
-                    errorMsg && !acceptedCarrielTerms
-                      ? 'bg-rose-50 border-[#6B1724] ring-1 ring-[#6B1724]/30'
-                      : 'bg-[#F9F8F6] border-[#8C4A27]/30'
-                  }`}
-                >
-                  <label className="flex items-start gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      required
-                      checked={acceptedCarrielTerms}
-                      onChange={(e) => {
-                        setAcceptedCarrielTerms(e.target.checked);
-                        if (e.target.checked && errorMsg) setErrorMsg(null);
-                      }}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-400 text-[#6B1724] focus:ring-[#6B1724] shrink-0"
-                    />
-                    <span className="text-[11px] sm:text-xs text-slate-700 leading-snug">
-                      Acepto los{' '}
-                      <button
-                        type="button"
-                        onClick={() => window.abrirModalTerminos?.('general')}
-                        className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
-                      >
-                        Términos y Condiciones
-                      </button>{' '}
-                      y autorizo el tratamiento de mis datos personales según la{' '}
-                      <button
-                        type="button"
-                        onClick={() => window.abrirModalTerminos?.('pqrs')}
-                        className="font-bold text-[#1B4332] underline hover:text-[#6B1724]"
-                      >
-                        Ley 1581
-                      </button>{' '}
-                      para despachar este pedido. *
-                    </span>
-                  </label>
-                </div>
-
-                {errorMsg && (
-                  <p
-                    role="alert"
-                    className="text-xs text-[#6B1724] bg-rose-50 border border-[#6B1724]/30 rounded-lg px-3 py-2 font-semibold"
-                  >
-                    {errorMsg}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  form="carriel-checkout-form"
-                  className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg text-white text-sm font-bold transition-colors shadow-sm min-h-[48px] ${
-                    paymentMethod === 'pasarela_wompi'
-                      ? 'bg-[#1D3557] hover:bg-[#152843]'
-                      : 'bg-[#6B1724] hover:bg-[#58121D]'
-                  }`}
-                >
-                  <span>
-                    {paymentMethod === 'pasarela_wompi'
-                      ? '🚀 Pagar con Wompi'
-                      : '🚀 Confirmar y Enviar Despacho'}
-                  </span>
-                </button>
-              </footer>
-            )}
-          </aside>
+                </aside>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </>
   );
 }
+
+export { CarrielDrawer as CarrielPage };

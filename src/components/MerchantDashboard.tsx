@@ -197,6 +197,15 @@ export function MerchantDashboard({
   // Add another business modal state
   const [showAddModal, setShowAddModal] = useState(false);
 
+  useEffect(() => {
+    if (!showAddModal) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowAddModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showAddModal]);
+
   // Membership & 1-click service requests feedback
   const [planFeedback, setPlanFeedback] = useState<string | null>(null);
   const [requestedService, setRequestedService] = useState<{
@@ -1250,7 +1259,7 @@ export function MerchantDashboard({
           onClick={() => setShowAddModal(false)}
         >
           <div
-            className="bg-white rounded-xl max-w-2xl w-full p-6 sm:p-7 space-y-5 border border-slate-200 shadow-xl max-h-[92vh] overflow-y-auto"
+            className="bg-white rounded-xl max-w-2xl w-full p-6 sm:p-7 space-y-5 border border-slate-200 shadow-xl max-h-[90dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4">

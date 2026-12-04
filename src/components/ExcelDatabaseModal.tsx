@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -49,8 +49,6 @@ export function ExcelDatabaseModal({
   const [importMode, setImportMode] = useState<ExcelImportMode>('fusionar');
   const [confirmReplace, setConfirmReplace] = useState(false);
 
-  if (!isOpen) return null;
-
   const resetModalState = () => {
     setError(null);
     setPreview(null);
@@ -63,6 +61,24 @@ export function ExcelDatabaseModal({
     resetModalState();
     onClose();
   };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setError(null);
+        setPreview(null);
+        setImportMode('fusionar');
+        setConfirmReplace(false);
+        setIsDragging(false);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   const processFile = async (file: File) => {
     setError(null);

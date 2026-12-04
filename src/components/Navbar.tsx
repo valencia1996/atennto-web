@@ -24,7 +24,6 @@ import type {
   BuyerRecord,
   CourierRecord,
   OwnerRecord,
-  UserRole,
 } from '../data/directory';
 import { AtenntoLogo } from './AtenntoLogo';
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Building2,
@@ -65,6 +65,15 @@ export function MerchantKybAuditPanel({
     businessName: string;
     capture: MerchantDocumentCapture;
   } | null>(null);
+
+  useEffect(() => {
+    if (!lightboxDoc) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLightboxDoc(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxDoc]);
 
   const ownerById = useMemo(() => {
     const map = new Map<string, OwnerRecord>();

@@ -1,6 +1,6 @@
 import { ATENNTO_CONNECTION_FEE_COP, type BusinessPlan } from '../data/directory';
 
-export type WompiGatewayMode = 'sandbox' | 'produccion';
+export type WompiGatewayMode = 'produccion';
 
 export type WompiFlowType =
   | 'carriel'
@@ -54,6 +54,7 @@ export interface WompiPaymentRequest {
   tipoFlujo: WompiFlowType;
   entidadId?: string;
   entidadNombre?: string;
+  integritySignature?: string | null;
   onResult: (
     status: WompiTransactionStatus,
     tx: WompiTransactionRecord,
@@ -112,16 +113,38 @@ export const MERCHANT_WOMPI_OFFERS: MerchantWompiOffer[] = [
   },
 ];
 
+export function isValidWompiPublicKey(key: string): boolean {
+  const trimmed = (key || '').trim();
+  if (!trimmed) return false;
+  if (/^prv_/i.test(trimmed)) return false;
+  return /^pub_(prod|test)_[A-Za-z0-9_-]{8,}$/i.test(trimmed);
+}
+
+export function getWompiKeyEnvironment(
+  key: string,
+): 'produccion' | 'pruebas' | 'sin_configurar' {
+  const trimmed = (key || '').trim();
+  if (!isValidWompiPublicKey(trimmed)) return 'sin_configurar';
+  return /^pub_prod_/i.test(trimmed) ? 'produccion' : 'pruebas';
+}
+
 export function buildDefaultWompiConfig(): WompiGatewayConfig {
   const origin =
     typeof window !== 'undefined' &&
     window.location?.origin &&
     window.location.origin !== 'null'
       ? window.location.origin
-      : 'https://atennto.netlify.app';
+      : 'https://atennto.co';
+  const rawEnvKey =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_WOMPI_PUBLIC_KEY === 'string'
+      ? import.meta.env.VITE_WOMPI_PUBLIC_KEY.trim()
+      : '';
+  const safePublicKey = isValidWompiPublicKey(rawEnvKey) ? rawEnvKey : '';
   return {
-    wompiPublicKey: 'pub_test_XyZ123TestKey',
-    modoPasarela: 'sandbox',
+    wompiPublicKey: safePublicKey,
+    modoPasarela: 'produccion',
     moneda: 'COP',
     urlRedireccion: `${origin}/?transaccion=exitosa`,
     comisionPorcentaje: 3,
@@ -136,12 +159,15 @@ export function normalizeWompiConfig(
   if (!raw || typeof raw !== 'object') return def;
   const pct = Number(raw.comisionPorcentaje);
   const fixed = Number(raw.tarifaFijaCop);
+  const rawKey =
+    typeof raw.wompiPublicKey === 'string' ? raw.wompiPublicKey.trim() : '';
+  // Reject private keys and malformed values
+  const sanitizedKey = isValidWompiPublicKey(rawKey)
+    ? rawKey
+    : def.wompiPublicKey;
   return {
-    wompiPublicKey:
-      typeof raw.wompiPublicKey === 'string' && raw.wompiPublicKey.trim()
-        ? raw.wompiPublicKey.trim()
-        : def.wompiPublicKey,
-    modoPasarela: raw.modoPasarela === 'produccion' ? 'produccion' : 'sandbox',
+    wompiPublicKey: sanitizedKey,
+    modoPasarela: 'produccion',
     moneda: 'COP',
     urlRedireccion:
       typeof raw.urlRedireccion === 'string' && raw.urlRedireccion.trim()
@@ -154,16 +180,6 @@ export function normalizeWompiConfig(
         ? Math.round(fixed)
         : def.tarifaFijaCop,
   };
-}
-
-export function shouldUseWompiSandbox(config: WompiGatewayConfig): boolean {
-  const key = (config.wompiPublicKey || '').trim();
-  const isTestKey = !key || /^pub_test_/i.test(key);
-  const widgetReady =
-    typeof window !== 'undefined' &&
-    typeof (window as unknown as { WidgetCheckout?: unknown }).WidgetCheckout ===
-      'function';
-  return config.modoPasarela !== 'produccion' || isTestKey || !widgetReady;
 }
 
 export function computeWompiCommission(
@@ -262,6 +278,7 @@ type WompiWidgetConstructor = new (opts: {
   reference: string;
   publicKey: string;
   redirectUrl: string;
+  signature?: { integrity: string };
 }) => WompiWidgetInstance;
 
 export function openOfficialWompiWidget(params: {
@@ -272,25 +289,52 @@ export function openOfficialWompiWidget(params: {
     txId: string,
     paymentMethodType: string,
   ) => void;
-  onFallbackToSandbox: () => void;
+  onUnavailable: (reason: string) => void;
 }): void {
+  const publicKey = (params.config.wompiPublicKey || '').trim();
+  if (!isValidWompiPublicKey(publicKey)) {
+    params.onUnavailable(
+      'La pasarela Wompi aún no tiene configurada una llave pública válida (pub_prod_... o pub_test_...) en la Torre de Control o en VITE_WOMPI_PUBLIC_KEY.',
+    );
+    return;
+  }
+
   const WidgetCheckout = (
     window as unknown as { WidgetCheckout?: WompiWidgetConstructor }
   ).WidgetCheckout;
 
   if (typeof WidgetCheckout !== 'function') {
-    params.onFallbackToSandbox();
+    params.onUnavailable(
+      'El widget oficial de Wompi no está disponible en este momento. Verifica tu conexión a internet e intenta nuevamente.',
+    );
     return;
   }
 
   try {
-    const checkout = new WidgetCheckout({
+    const widgetOptions: {
+      currency: string;
+      amountInCents: number;
+      reference: string;
+      publicKey: string;
+      redirectUrl: string;
+      signature?: { integrity: string };
+    } = {
       currency: params.config.moneda || 'COP',
       amountInCents: Math.round(params.request.amountCop * 100),
       reference: params.request.reference,
-      publicKey: params.config.wompiPublicKey.trim(),
+      publicKey,
       redirectUrl: params.config.urlRedireccion,
-    });
+    };
+    if (
+      typeof params.request.integritySignature === 'string' &&
+      params.request.integritySignature.trim().length > 0
+    ) {
+      widgetOptions.signature = {
+        integrity: params.request.integritySignature.trim(),
+      };
+    }
+
+    const checkout = new WidgetCheckout(widgetOptions);
 
     checkout.open((result) => {
       const tx = result?.transaction;
@@ -310,7 +354,9 @@ export function openOfficialWompiWidget(params: {
       params.onComplete(status, txId, methodType);
     });
   } catch {
-    params.onFallbackToSandbox();
+    params.onUnavailable(
+      'No fue posible iniciar la ventana oficial de pagos Wompi. Revisa la llave pública y reintenta.',
+    );
   }
 }
 

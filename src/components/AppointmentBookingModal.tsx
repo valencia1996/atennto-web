@@ -93,6 +93,15 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   const [selectedSlotEnd, setSelectedSlotEnd] = useState<string>('');
   const [clientName, setClientName] = useState<string>(currentBuyer?.nombre || '');
   const [clientPhone, setClientPhone] = useState<string>(currentBuyer?.telefono || '');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
   const [clientAddress, setClientAddress] = useState<string>(currentBuyer?.direccion || '');
   const [clientReference, setClientReference] = useState<string>('');
   const [clientNotes, setClientNotes] = useState<string>('');
@@ -226,10 +235,10 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
   const openLegalModal = () => {
     const win = window as unknown as {
-      abrirModalTerminos?: (tab?: 'general' | 'afiliacion' | 'habeas') => void;
+      abrirModalTerminos?: (tab?: 'general' | 'afiliacion' | 'pqrs') => void;
     };
     if (typeof win.abrirModalTerminos === 'function') {
-      win.abrirModalTerminos('habeas');
+      win.abrirModalTerminos('pqrs');
     }
   };
 
