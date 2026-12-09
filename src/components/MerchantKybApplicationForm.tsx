@@ -20,6 +20,11 @@ import {
   type MacroSector,
   type MerchantDocumentCapture,
 } from '../data/directory';
+import {
+  IS_DEV_SANDBOX,
+  MIN_PASSWORD_LENGTH,
+  evaluatePasswordStrength,
+} from '../config/brand';
 
 export interface MerchantKybRegistrationData {
   // Owner account fields (only populated when mode === 'onboarding')
@@ -34,6 +39,8 @@ export interface MerchantKybRegistrationData {
   businessDescription?: string;
   // KYB verification profile
   kyb: BusinessKybProfile;
+  // Ley 1581 consent
+  legalConsentAccepted: boolean;
 }
 
 interface MerchantKybApplicationFormProps {
@@ -41,10 +48,11 @@ interface MerchantKybApplicationFormProps {
   businesses?: BusinessRecord[];
   defaultOwnerName?: string;
   defaultOwnerPhone?: string;
-  onSubmitApplication: (data: MerchantKybRegistrationData) => {
-    ok: boolean;
-    error?: string;
-  };
+  onSubmitApplication: (
+    data: MerchantKybRegistrationData,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
   submitLabel?: string;
 }
 
@@ -238,6 +246,7 @@ export function MerchantKybApplicationForm({
     useState<MerchantDocumentCapture | null>(null);
   const [utilityBillPhoto, setUtilityBillPhoto] =
     useState<MerchantDocumentCapture | null>(null);
+  const [acceptedMerchantHabeas, setAcceptedMerchantHabeas] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -272,7 +281,7 @@ export function MerchantKybApplicationForm({
     e.target.value = '';
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -289,9 +298,9 @@ export function MerchantKybApplicationForm({
         setError('Ingresa un teléfono o WhatsApp válido (mínimo 7 dígitos).');
         return;
       }
-      if (!ownerEmail.includes('@') || ownerPassword.trim().length < 4) {
+      if (!ownerEmail.includes('@') || ownerPassword.trim().length < MIN_PASSWORD_LENGTH) {
         setError(
-          'Ingresa un correo electrónico válido y una contraseña de al menos 4 caracteres.',
+          `Ingresa un correo electrónico válido y una contraseña de al menos ${MIN_PASSWORD_LENGTH} caracteres.`,
         );
         return;
       }
@@ -341,7 +350,7 @@ export function MerchantKybApplicationForm({
       }
       if (!rutDocument) {
         setError(
-          'Adjunta la copia del RUT (PDF o imagen) o usa "Simular captura" para pruebas.',
+          'Adjunta la copia del RUT (PDF o foto nítida) para continuar con la verificación.',
         );
         return;
       }
@@ -414,7 +423,14 @@ export function MerchantKybApplicationForm({
       };
     }
 
-    const res = onSubmitApplication({
+    if (!acceptedMerchantHabeas) {
+      setError(
+        'Debes marcar la casilla obligatoria autorizando el tratamiento de datos personales (Ley 1581 de 2012) y los términos de afiliación comercial.',
+      );
+      return;
+    }
+
+    const res = await onSubmitApplication({
       ownerName: ownerName.trim(),
       ownerPhone: ownerPhone.trim(),
       ownerEmail: ownerEmail.trim().toLowerCase(),
@@ -427,6 +443,7 @@ export function MerchantKybApplicationForm({
           : businessAddress.trim(),
       businessDescription: businessDescription.trim() || undefined,
       kyb,
+      legalConsentAccepted: true,
     });
 
     if (!res.ok && res.error) {
@@ -599,16 +616,34 @@ export function MerchantKybApplicationForm({
 
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Contraseña *
+                  Contraseña * (mínimo {MIN_PASSWORD_LENGTH} caracteres)
                 </label>
                 <input
                   type="password"
                   required
+                  minLength={MIN_PASSWORD_LENGTH}
+                  autoComplete="new-password"
                   value={ownerPassword}
                   onChange={(e) => setOwnerPassword(e.target.value)}
-                  placeholder="Mínimo 4 caracteres"
+                  placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 />
+                {ownerPassword.length > 0 && (() => {
+                  const st = evaluatePasswordStrength(ownerPassword);
+                  return (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${st.barClass}`}
+                          style={{ width: `${(st.score / 3) * 100}%` }}
+                        />
+                      </div>
+                      <p className={`text-[11px] font-medium ${st.textClass}`}>
+                        {st.label}
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
             </>
           )}
@@ -768,32 +803,35 @@ export function MerchantKybApplicationForm({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold cursor-pointer min-h-[36px]">
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Subir PDF / Foto</span>
                     <input
                       type="file"
                       accept="application/pdf,image/*"
+                      capture="environment"
                       onChange={(e) => handleFileChange(e, 'rut')}
                       className="hidden"
                     />
                   </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRutDocument(
-                        buildSimulatedMerchantDocSvg(
-                          'rut',
-                          legalName || businessName,
-                          nit || legalRepCedula,
-                        ),
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-[#1D3557]"
-                  >
-                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Simular captura</span>
-                  </button>
+                  {IS_DEV_SANDBOX && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRutDocument(
+                          buildSimulatedMerchantDocSvg(
+                            'rut',
+                            legalName || businessName,
+                            nit || legalRepCedula,
+                          ),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-[#1D3557]"
+                    >
+                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Simular captura</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -981,31 +1019,34 @@ export function MerchantKybApplicationForm({
                   Tu rostro visible dentro del espacio real de tu negocio.
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-[11px] font-semibold cursor-pointer">
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-[11px] font-semibold cursor-pointer min-h-[36px]">
                     <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Subir foto</span>
                     <input
                       type="file"
                       accept="image/*"
+                      capture="user"
                       onChange={(e) => handleFileChange(e, 'counter_selfie')}
                       className="hidden"
                     />
                   </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCounterSelfiePhoto(
-                        buildSimulatedMerchantDocSvg(
-                          'counter_selfie',
-                          businessName || ownerName,
-                          ownerCedula,
-                        ),
-                      )
-                    }
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
-                  >
-                    Simular captura
-                  </button>
+                  {IS_DEV_SANDBOX && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCounterSelfiePhoto(
+                          buildSimulatedMerchantDocSvg(
+                            'counter_selfie',
+                            businessName || ownerName,
+                            ownerCedula,
+                          ),
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                    >
+                      Simular captura
+                    </button>
+                  )}
                 </div>
                 {counterSelfiePhoto && (
                   <div className="space-y-1">
@@ -1030,31 +1071,34 @@ export function MerchantKybApplicationForm({
                   Energía o acueducto del local o vivienda donde operas.
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-[11px] font-semibold cursor-pointer">
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-[11px] font-semibold cursor-pointer min-h-[36px]">
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Subir recibo</span>
                     <input
                       type="file"
                       accept="image/*"
+                      capture="environment"
                       onChange={(e) => handleFileChange(e, 'utility_bill')}
                       className="hidden"
                     />
                   </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setUtilityBillPhoto(
-                        buildSimulatedMerchantDocSvg(
-                          'utility_bill',
-                          businessName || businessAddress,
-                          ownerCedula,
-                        ),
-                      )
-                    }
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
-                  >
-                    Simular captura
-                  </button>
+                  {IS_DEV_SANDBOX && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setUtilityBillPhoto(
+                          buildSimulatedMerchantDocSvg(
+                            'utility_bill',
+                            businessName || businessAddress,
+                            ownerCedula,
+                          ),
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                    >
+                      Simular captura
+                    </button>
+                  )}
                 </div>
                 {utilityBillPhoto && (
                   <div className="space-y-1">
@@ -1105,6 +1149,38 @@ export function MerchantKybApplicationForm({
           hasta que la Torre de Control ATENNTO apruebe tu sello oficial.
         </p>
       </div>
+
+      {/* Casilla obligatoria NO pre-marcada (Ley 1581 de 2012) */}
+      <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3 cursor-pointer text-xs text-slate-700">
+        <input
+          type="checkbox"
+          required
+          checked={acceptedMerchantHabeas}
+          onChange={(e) => setAcceptedMerchantHabeas(e.target.checked)}
+          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#1D3557] focus:ring-[#1D3557] shrink-0"
+        />
+        <span className="leading-relaxed">
+          Autorizo expresamente a <strong>ATENNTO</strong> el tratamiento de mis
+          datos personales y documentación KYB conforme a la{' '}
+          <strong>Ley 1581 de 2012 (Habeas Data)</strong> y acepto los{' '}
+          <button
+            type="button"
+            onClick={() => window.abrirModalTerminos?.('afiliacion')}
+            className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+          >
+            Términos de Afiliación Comercial
+          </button>{' '}
+          y la{' '}
+          <button
+            type="button"
+            onClick={() => window.abrirModalTerminos?.('pqrs')}
+            className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+          >
+            Política de Privacidad y PQRS
+          </button>
+          . *
+        </span>
+      </label>
 
       <button
         type="submit"

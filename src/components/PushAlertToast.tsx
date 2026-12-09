@@ -17,7 +17,7 @@ export function PushAlertToast({
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      className="fixed bottom-20 md:bottom-6 right-4 z-[70] flex flex-col gap-2.5 w-[calc(100vw-32px)] max-w-sm pointer-events-none"
     >
       {alerts.map((alert) => {
         const isMerchant = alert.role === 'merchant';

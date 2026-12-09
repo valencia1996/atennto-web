@@ -608,7 +608,7 @@ export function LocalVirtualView({
       nombre: `Cita en ${business.nombre}`,
       descripcion: business.descripcion,
       precio: 'Por confirmar',
-      fotos: [business.foto],
+      fotos: business.foto ? [business.foto] : [],
       offerType: 'SERVICIO_CITA',
       durationMinutes: business.bookingConfig?.defaultDurationMinutes || 45,
       serviceModalities: {
@@ -695,21 +695,22 @@ export function LocalVirtualView({
     );
 
   return (
-    <div className="min-h-[100dvh] bg-[#F8F9FA]">
+    <div className="min-h-[100dvh] bg-[#F8FAFC] pb-24 md:pb-12">
       {/* Barra superior fija del Local Virtual */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div
           className="h-1 w-full"
           style={{ backgroundColor: brandPrimary }}
         />
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-3">
           <button
             type="button"
             onClick={onBackToDirectory}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F8F9FA] hover:bg-slate-200/70 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-[#F8FAFC] hover:bg-slate-200/70 border border-slate-300 text-xs sm:text-sm font-semibold text-[#0F172A] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>Volver al Directorio</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Volver al Directorio</span>
+            <span className="sm:hidden">Volver</span>
           </button>
 
           <p
@@ -1159,8 +1160,9 @@ export function LocalVirtualView({
                   </span>
                 )}
                 {business.whatsappAuditContracted?.active && (
-                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-[#1D3557]/25 text-[#1D3557] font-semibold">
-                    ✓ Auditoría WhatsApp contratada
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 border border-[#1D3557]/25 text-[#1D3557] font-semibold">
+                    <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" aria-hidden="true" />
+                    <span>Auditoría WhatsApp contratada</span>
                   </span>
                 )}
               </div>

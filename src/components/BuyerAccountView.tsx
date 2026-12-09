@@ -55,10 +55,18 @@ const DATE_TIME_FORMATTER = new Intl.DateTimeFormat('es-CO', {
   minute: '2-digit',
 });
 
-function formatTimestamp(ts?: number | null): string | null {
-  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+function formatTimestamp(ts?: number | string | null): string | null {
+  const numericTs =
+    typeof ts === 'number'
+      ? ts
+      : typeof ts === 'string' && ts.trim().length > 0
+        ? Number.isFinite(Number(ts))
+          ? Number(ts)
+          : Date.parse(ts)
+        : NaN;
+  if (!Number.isFinite(numericTs) || numericTs <= 0) return null;
   try {
-    return DATE_TIME_FORMATTER.format(new Date(ts));
+    return DATE_TIME_FORMATTER.format(new Date(numericTs));
   } catch {
     return null;
   }

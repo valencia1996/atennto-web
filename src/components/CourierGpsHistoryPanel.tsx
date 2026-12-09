@@ -708,7 +708,7 @@ export function CourierGpsHistoryPanel({
       {/* Mapa Leaflet + Línea de tiempo cronológica */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-8 space-y-2">
-          <div className="relative rounded-xl overflow-hidden border border-slate-300 bg-slate-100 h-[440px] z-0">
+          <div className="relative isolate z-[1] rounded-xl overflow-hidden border border-slate-300 bg-slate-100 h-[440px]">
             <MapContainer
               center={[CISNEROS_CENTER_COORDS.lat, CISNEROS_CENTER_COORDS.lng]}
               zoom={14}
@@ -883,7 +883,7 @@ export function CourierGpsHistoryPanel({
             </MapContainer>
 
             {/* Leyenda discreta sobre el mapa */}
-            <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-2 rounded-lg bg-white/95 border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm">
+            <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-lg bg-white/95 border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#1B4332]" />
                 <span>Inicio</span>

@@ -18,6 +18,7 @@ import {
   type ReceiverBankAccount,
   type WalletTransaction,
 } from '../data/directory';
+import { isMaskedSensitiveValue, maskSensitiveValue } from '../utils/piiMask';
 
 interface WalletTabPanelProps {
   business: BusinessRecord;
@@ -68,13 +69,17 @@ export function WalletTabPanel({
     ReceiverBankAccount['accountType']
   >(business.receiverAccount?.accountType ?? 'Ahorros');
   const [accountNumber, setAccountNumber] = useState(
-    business.receiverAccount?.accountNumber ?? '',
+    business.receiverAccount?.accountNumber
+      ? maskSensitiveValue(business.receiverAccount.accountNumber)
+      : '',
   );
   const [holderName, setHolderName] = useState(
     business.receiverAccount?.holderName ?? '',
   );
   const [documentId, setDocumentId] = useState(
-    business.receiverAccount?.documentId ?? '',
+    business.receiverAccount?.documentId
+      ? maskSensitiveValue(business.receiverAccount.documentId)
+      : '',
   );
   const [bankFeedback, setBankFeedback] = useState<string | null>(null);
   const [bankError, setBankError] = useState<string | null>(null);
@@ -96,9 +101,17 @@ export function WalletTabPanel({
   useEffect(() => {
     setBank(business.receiverAccount?.bank ?? 'Bancolombia');
     setAccountType(business.receiverAccount?.accountType ?? 'Ahorros');
-    setAccountNumber(business.receiverAccount?.accountNumber ?? '');
+    setAccountNumber(
+      business.receiverAccount?.accountNumber
+        ? maskSensitiveValue(business.receiverAccount.accountNumber)
+        : '',
+    );
     setHolderName(business.receiverAccount?.holderName ?? '');
-    setDocumentId(business.receiverAccount?.documentId ?? '');
+    setDocumentId(
+      business.receiverAccount?.documentId
+        ? maskSensitiveValue(business.receiverAccount.documentId)
+        : '',
+    );
     setBillingMethod(business.billingConfig?.method ?? 'Nequi (Wompi)');
     setBillingRef(business.billingConfig?.reference ?? '');
     setAutoCrossBalance(business.billingConfig?.autoCrossBalance ?? true);
@@ -114,10 +127,12 @@ export function WalletTabPanel({
     setBankError(null);
     setBankFeedback(null);
 
+    const trimmedAcc = accountNumber.trim();
+    const trimmedDoc = documentId.trim();
     if (
-      accountNumber.trim().length < 6 ||
+      (!isMaskedSensitiveValue(trimmedAcc) && trimmedAcc.length < 6) ||
       holderName.trim().length < 3 ||
-      documentId.trim().length < 5
+      (!isMaskedSensitiveValue(trimmedDoc) && trimmedDoc.length < 5)
     ) {
       setBankError(
         'Completa número de cuenta, nombre del titular y Cédula o NIT.',
@@ -128,12 +143,15 @@ export function WalletTabPanel({
     onSaveReceiverAccount({
       bank,
       accountType,
-      accountNumber: accountNumber.trim(),
+      accountNumber: trimmedAcc,
       holderName: holderName.trim(),
-      documentId: documentId.trim(),
+      documentId: trimmedDoc,
     });
+    const maskedAcc = maskSensitiveValue(trimmedAcc);
+    setAccountNumber(maskedAcc);
+    setDocumentId(maskSensitiveValue(trimmedDoc));
     setBankFeedback(
-      `Cuenta ${bank} (${accountNumber.trim()}) guardada para dispersión de ventas.`,
+      `Cuenta ${bank} (${maskedAcc}) guardada y cifrada para dispersión de ventas.`,
     );
   };
 
@@ -165,7 +183,7 @@ export function WalletTabPanel({
 
     onRequestBankTransfer(business.id, availableBalance);
     setPayoutFeedback(
-      `Transferencia por ${formatCop(availableBalance)} enviada a ${business.receiverAccount.bank} (${business.receiverAccount.accountNumber}).`,
+      `Transferencia por ${formatCop(availableBalance)} enviada a ${business.receiverAccount.bank} (${maskSensitiveValue(business.receiverAccount.accountNumber)}).`,
     );
   };
 
@@ -274,8 +292,9 @@ export function WalletTabPanel({
                 : 'Sin configurar aún'}
             </p>
             <p className="text-xs font-mono text-slate-600 tabular-nums truncate">
-              {business.receiverAccount?.accountNumber ||
-                'Registra tu cuenta abajo'}
+              {business.receiverAccount?.accountNumber
+                ? maskSensitiveValue(business.receiverAccount.accountNumber)
+                : 'Registra tu cuenta abajo'}
             </p>
           </div>
         </div>

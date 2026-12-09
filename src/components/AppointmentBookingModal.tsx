@@ -34,6 +34,11 @@ import {
   resolveHomeZone,
 } from '../utils/appointmentSlots';
 import type { WompiPaymentRequest } from '../utils/wompiGateway';
+import {
+  apiCreatePaymentIntent,
+  apiFetchMerchants,
+  apiRecordLegalConsent,
+} from '../utils/apiClient';
 
 interface AppointmentBookingModalProps {
   isOpen: boolean;
@@ -108,6 +113,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   const [paymentMode, setPaymentMode] = useState<AppointmentPaymentMode>('pago_en_sitio');
   const [habeasAccepted, setHabeasAccepted] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [verifyingWompiRef, setVerifyingWompiRef] = useState<string | null>(null);
   const [confirmedAppointment, setConfirmedAppointment] =
     useState<AppointmentRecord | null>(null);
 
@@ -135,6 +141,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setClientNotes('');
     setHabeasAccepted(false);
     setFormError(null);
+    setVerifyingWompiRef(null);
     setConfirmedAppointment(null);
 
     const requiresDep =
@@ -341,7 +348,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setConfirmedAppointment(record);
   };
 
-  const handleConfirmBooking = () => {
+  const handleConfirmBooking = async () => {
     setFormError(null);
     if (!habeasAccepted) {
       setFormError(
@@ -350,6 +357,15 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       return;
     }
 
+    const cleanBuyerId =
+      currentBuyer?.id || clientPhone.replace(/\D/g, '') || 'guest_booking';
+    void apiRecordLegalConsent({
+      user_id: cleanBuyerId,
+      role: 'buyer',
+      consent_type: 'buyer_booking_habeas',
+      accepted: true,
+    });
+
     const wantsOnlinePayment =
       (paymentMode === 'anticipo_wompi' || paymentMode === 'pago_total_wompi') &&
       canUseWompi &&
@@ -357,24 +373,53 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       totalCop > 0;
 
     if (wantsOnlinePayment && onLaunchWompiPayment) {
-      const chargeAmount =
-        paymentMode === 'anticipo_wompi' ? depositCop : totalCop;
-      const ref = `ATN-CITA-${Date.now()}`;
+      const intentRes = await apiCreatePaymentIntent({
+        flowType: 'anticipo_cita',
+        entityId: businessId,
+        serviceId: service.id,
+        paymentMode,
+        modality,
+        zoneId: modality === 'a_domicilio' ? selectedZone.id : undefined,
+        clientName: clientName.trim(),
+        clientPhone: clientPhone.trim(),
+        date: selectedDate,
+        startTime: selectedSlotStart,
+      });
+
+      if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
+        setFormError(
+          intentRes.error ||
+            'No fue posible generar la firma de integridad Wompi en el servidor. Intenta de nuevo o elige pago en sitio.'
+        );
+        return;
+      }
+
+      const ref = intentRes.reference;
+      const serverAmount = intentRes.amountCop;
+
       onLaunchWompiPayment({
-        amountCop: chargeAmount,
-        subtotalBaseCop: chargeAmount,
+        amountCop: serverAmount,
+        subtotalBaseCop: serverAmount,
         reference: ref,
-        concepto: `${
-          paymentMode === 'anticipo_wompi' ? 'Anticipo cita' : 'Pago cita'
-        }: ${service.nombre} en ${businessName}`,
+        concepto:
+          intentRes.concept ||
+          `${
+            paymentMode === 'anticipo_wompi' ? 'Anticipo cita' : 'Pago cita'
+          }: ${service.nombre} en ${businessName}`,
         tipoFlujo: 'anticipo_cita',
         entidadId: businessId,
         entidadNombre: businessName,
+        integritySignature: intentRes.integrity ?? null,
         onResult: (status) => {
-          if (status === 'APPROVED') {
-            const record = buildAppointmentDraft(true, ref);
-            finalizeAppointment(record);
+          if (status === 'APPROVED' || status === 'PENDING') {
+            // Sin mutación optimista: nunca marcamos wompiPaid=true ni 'confirmada'
+            // en el cliente hasta recibir confirmación oficial del webhook en servidor.
+            setVerifyingWompiRef(ref);
+            void apiFetchMerchants();
+            const pendingRecord = buildAppointmentDraft(false, ref);
+            finalizeAppointment(pendingRecord);
           } else {
+            setVerifyingWompiRef(null);
             setFormError(
               'El pago en línea no fue aprobado. Puedes reintentar o coordinar directamente con el establecimiento.'
             );
@@ -402,14 +447,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[60] bg-slate-950/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="appointment-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-[94vw] max-w-xl max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-[#F9F8F6] shadow-2xl border border-slate-200"
+        className="w-full sm:w-[94vw] max-w-xl max-h-[92dvh] sm:max-h-[88dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#F9F8F6] shadow-2xl border border-slate-200 pb-[env(safe-area-inset-bottom,0px)] sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabecera fija */}
@@ -429,7 +474,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             type="button"
             onClick={onClose}
             aria-label="Cerrar ventana de agendamiento"
-            className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors shrink-0"
+            className="min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -486,19 +531,40 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
           {/* PANTALLA FINAL DE CONFIRMACIÓN */}
           {confirmedAppointment ? (
             <div className="space-y-4">
-              <div className="rounded-xl bg-[#1B4332]/10 border border-[#1B4332]/30 p-4 flex items-start gap-3">
-                <CheckCircle className="w-6 h-6 text-[#1B4332] shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-display text-base font-bold text-[#1B4332]">
-                    Reserva registrada ({confirmedAppointment.code})
-                  </p>
-                  <p className="text-xs text-slate-700 leading-relaxed">
-                    Tu solicitud de cita ya quedó guardada en la agenda de{' '}
-                    <strong>{businessName}</strong>. Envíala ahora por WhatsApp
-                    para recibir confirmación directa del profesional.
-                  </p>
+              {verifyingWompiRef ? (
+                <div
+                  role="status"
+                  className="rounded-xl bg-amber-50 border border-amber-300 p-4 flex items-start gap-3"
+                >
+                  <ShieldCheck className="w-6 h-6 text-[#1D3557] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-display text-base font-bold text-[#1D3557]">
+                      Verificando confirmación con Wompi...
+                    </p>
+                    <p className="text-xs text-slate-700 leading-relaxed">
+                      Tu solicitud ({confirmedAppointment.code}) quedó registrada en estado{' '}
+                      <strong>pendiente de verificación del servidor</strong> (Ref:{' '}
+                      <span className="font-mono font-semibold">{verifyingWompiRef}</span>).
+                      Apenas el webhook oficial de Wompi confirme la transacción, la cita
+                      pasará automáticamente a confirmada en <strong>{businessName}</strong>.
+                    </p>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="rounded-xl bg-[#1B4332]/10 border border-[#1B4332]/30 p-4 flex items-start gap-3">
+                  <CheckCircle className="w-6 h-6 text-[#1B4332] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-display text-base font-bold text-[#1B4332]">
+                      Reserva registrada ({confirmedAppointment.code})
+                    </p>
+                    <p className="text-xs text-slate-700 leading-relaxed">
+                      Tu solicitud de cita ya quedó guardada en la agenda de{' '}
+                      <strong>{businessName}</strong>. Envíala ahora por WhatsApp
+                      para recibir confirmación directa del profesional.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-2.5 text-sm">
                 <div className="flex items-center justify-between gap-2">

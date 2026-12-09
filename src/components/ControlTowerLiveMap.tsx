@@ -84,7 +84,9 @@ export function ControlTowerLiveMap({
         : null;
       items.push({ order, business, courier });
     });
-    return items.sort((a, b) => b.order.createdAtTs - a.order.createdAtTs);
+    return items.sort(
+      (a, b) => (b.order.createdAtTs ?? 0) - (a.order.createdAtTs ?? 0),
+    );
   }, [orders, businessMap, courierMap]);
 
   const activeCouriers = useMemo(

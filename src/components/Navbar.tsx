@@ -26,6 +26,7 @@ import type {
   OwnerRecord,
 } from '../data/directory';
 import { AtenntoLogo } from './AtenntoLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const NAV_ITEMS = [
   { href: '#directorio', label: 'Directorio', icon: Store },
@@ -68,6 +69,7 @@ interface NavbarProps {
   onMenuOpenChange?: (open: boolean) => void;
   onOpenCoco?: () => void;
   onOpenCarriel?: () => void;
+  carrielCount?: number;
 }
 
 export function Navbar({
@@ -94,6 +96,7 @@ export function Navbar({
   onMenuOpenChange,
   onOpenCoco,
   onOpenCarriel,
+  carrielCount = 0,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -125,7 +128,7 @@ export function Navbar({
 
   return (
     <>
-      <header className="sticky top-0 z-30 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+      <header className="sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80">
         <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 min-w-0">
           {/* Izquierda: Botón hamburguesa Menú + Logo */}
           <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 shrink-0">
@@ -150,7 +153,7 @@ export function Navbar({
               aria-label="ATENNTO — Ir al inicio"
               className="inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724] rounded"
             >
-              <AtenntoLogo className="h-7 sm:h-9 w-auto" />
+              <AtenntoLogo className="h-11 sm:h-12 w-auto" />
             </a>
 
             <button
@@ -166,13 +169,37 @@ export function Navbar({
                   : 'bg-[#F8F9FA] hover:bg-emerald-50 text-[#1D3557] hover:text-[#1B4332] border-slate-200 hover:border-[#1B4332]/30'
               }`}
             >
-              <span aria-hidden="true">🗺️</span>
+              <MapIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Mapa</span>
             </button>
           </div>
 
-          {/* Derecha: Botón único de Acceso Universal o Acceso al Panel Activo */}
+          {/* Derecha: Tu Carriel en escritorio + Acceso Universal o Panel Activo */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
+            {onOpenCarriel &&
+              currentView !== 'panel' &&
+              currentView !== 'mandadero' &&
+              currentView !== 'superadmin_dashboard' && (
+                <button
+                  type="button"
+                  onClick={onOpenCarriel}
+                  aria-label={`Abrir Tu Carriel (${carrielCount} artículos)`}
+                  className="hidden md:inline-flex items-center gap-2 px-3 py-2 text-xs sm:text-sm font-semibold text-[#6B1724] bg-[#FAF6F0] hover:bg-[#F3E9DC] border border-[#8C4A27]/30 rounded-lg transition-colors whitespace-nowrap min-h-[40px]"
+                >
+                  <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Tu Carriel</span>
+                  <span
+                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-mono font-bold tabular-nums inline-flex items-center justify-center ${
+                      carrielCount > 0
+                        ? 'bg-[#6B1724] text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {carrielCount}
+                  </span>
+                </button>
+              )}
+
             {activeOrderCode &&
               onOpenActiveOrder &&
               currentView !== 'seguimiento' &&
@@ -315,7 +342,7 @@ export function Navbar({
         aria-modal="true"
         aria-hidden={!menuOpen}
         aria-label="Menú lateral de navegación"
-        className={`fixed inset-0 z-40 flex transition-opacity duration-200 ${
+        className={`fixed inset-0 z-50 flex transition-opacity duration-200 ${
           menuOpen
             ? 'opacity-100 pointer-events-auto'
             : 'opacity-0 pointer-events-none'
@@ -328,7 +355,7 @@ export function Navbar({
         >
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
             <div>
-              <AtenntoLogo className="h-7 w-auto" />
+              <AtenntoLogo className="h-11 w-auto" />
               <p className="text-[11px] font-medium text-slate-500 mt-1">
                 Cisneros y Nordeste · Ecosistema ATENNTO
               </p>
@@ -375,7 +402,7 @@ export function Navbar({
                 >
                   <MapIcon className="w-4 h-4" aria-hidden="true" />
                 </span>
-                <span>🗺️ Mapa de Cisneros</span>
+                <span>Mapa de Cisneros</span>
               </span>
               <ChevronRight
                 className={`w-4 h-4 transition-colors ${
@@ -416,32 +443,32 @@ export function Navbar({
 
             <div className="pt-4 mt-3 border-t border-slate-100 space-y-2">
               <p className="px-3 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Operación y Logística
+                Pedidos y Accesos
               </p>
 
-              <button
-                type="button"
-                tabIndex={menuOpen ? 0 : -1}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenCourierPortal();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm font-semibold border transition-colors min-h-[46px] ${
-                  currentView === 'mandadero'
-                    ? 'bg-[#1B4332] text-white border-[#1B4332]'
-                    : 'bg-emerald-50/70 text-[#1B4332] border-[#1B4332]/25 hover:bg-emerald-100/70'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 min-w-0">
-                  <Truck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="leading-snug">
-                    {currentCourier
-                      ? 'Mi Panel Mandadero · Aquí Fue'
-                      : 'Trabajar como Mandadero / Aquí Fue Logística'}
+              {currentCourier && (
+                <button
+                  type="button"
+                  tabIndex={menuOpen ? 0 : -1}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCourierPortal();
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm font-semibold border transition-colors min-h-[46px] ${
+                    currentView === 'mandadero'
+                      ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                      : 'bg-emerald-50/70 text-[#1B4332] border-[#1B4332]/25 hover:bg-emerald-100/70'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <Truck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="leading-snug">
+                      Mi Panel Mandadero · Aquí Fue
+                    </span>
                   </span>
-                </span>
-                <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-              </button>
+                  <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
 
               {activeOrderCode &&
                 onOpenActiveOrder &&
@@ -609,6 +636,11 @@ export function Navbar({
                 </button>
               </>
             )}
+
+            <PWAInstallButton
+              variant="sidebar"
+              onActionComplete={() => setMenuOpen(false)}
+            />
 
             {hasActiveSession && (
               <div className="pt-2 border-t border-slate-200/80 space-y-1.5">

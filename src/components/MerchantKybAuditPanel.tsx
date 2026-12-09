@@ -795,7 +795,7 @@ export function MerchantKybAuditPanel({
       {/* Lightbox de inspección documental */}
       {lightboxDoc && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setLightboxDoc(null)}

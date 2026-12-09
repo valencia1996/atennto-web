@@ -171,18 +171,19 @@ export function ExcelDatabaseModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="excel-db-modal-title"
       onClick={handleClose}
     >
       <div
-        className="w-[94vw] max-w-3xl max-h-[85dvh] flex flex-col overflow-hidden rounded-2xl bg-white border border-slate-200 shadow-2xl my-auto"
+        className="w-full sm:w-[94vw] max-w-3xl max-h-[92dvh] sm:max-h-[85dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl sm:my-auto"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="sm:hidden w-10 h-1 bg-slate-300 rounded-full mx-auto mt-2.5 shrink-0" aria-hidden="true" />
         {/* Encabezado fijo */}
-        <div className="shrink-0 px-4 sm:px-6 py-4 border-b border-slate-200 bg-[#F8F9FA] flex items-start justify-between gap-3">
+        <div className="shrink-0 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 bg-[#F8FAFC] flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-[#1B4332] text-white flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
@@ -193,7 +194,7 @@ export function ExcelDatabaseModal({
               </p>
               <h3
                 id="excel-db-modal-title"
-                className="font-display text-lg sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
+                className="font-display text-lg sm:text-xl font-bold text-[#0F172A] break-words leading-snug"
               >
                 Actualizar Base de Datos desde Excel
               </h3>
@@ -207,7 +208,7 @@ export function ExcelDatabaseModal({
             type="button"
             onClick={handleClose}
             aria-label="Cerrar ventana"
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 shrink-0"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -453,11 +454,48 @@ export function ExcelDatabaseModal({
                 </div>
               )}
 
-              {/* Tabla compacta de vista previa */}
+              {/* Vista previa responsiva: tarjetas en móvil, tabla en >= 640px */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <div className="overflow-x-auto max-h-56">
+                <div className="sm:hidden divide-y divide-slate-200 max-h-60 overflow-y-auto bg-white">
+                  {previewSlice.map((item) => (
+                    <div
+                      key={`mobile-prev-${item.rowNumber}-${item.business.id}`}
+                      className="p-3 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0F172A] truncate">
+                          #{item.rowNumber} · {item.business.nombre}
+                        </span>
+                        {item.action === 'nuevo' ? (
+                          <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-[#1B4332] border border-emerald-200 shrink-0">
+                            Nuevo
+                          </span>
+                        ) : item.action === 'actualizar' ? (
+                          <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-[#1D3557] border border-blue-200 shrink-0">
+                            Actualizar
+                          </span>
+                        ) : (
+                          <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 shrink-0">
+                            Sin cambios
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        {item.business.sector} · Plan{' '}
+                        <span className="capitalize">{item.business.plan}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {item.changedFields.length > 0
+                          ? `Cambios: ${item.changedFields.join(', ')}`
+                          : 'Sin diferencias'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden sm:block overflow-x-auto max-h-56">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-[#F8F9FA] text-slate-600 sticky top-0 border-b border-slate-200">
+                    <thead className="bg-[#F8FAFC] text-slate-600 sticky top-0 border-b border-slate-200">
                       <tr>
                         <th className="py-2 px-3 font-semibold">Fila</th>
                         <th className="py-2 px-3 font-semibold">Acción</th>
@@ -470,25 +508,25 @@ export function ExcelDatabaseModal({
                     <tbody className="divide-y divide-slate-100">
                       {previewSlice.map((item) => (
                         <tr key={`${item.rowNumber}-${item.business.id}`}>
-                          <td className="py-2 px-3 font-mono text-slate-500">
+                          <td className="py-2 px-3 font-mono text-slate-500 tabular-nums">
                             {item.rowNumber}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             {item.action === 'nuevo' ? (
-                              <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-[#1B4332] border border-emerald-200">
+                              <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-[#1B4332] border border-emerald-200">
                                 Nuevo
                               </span>
                             ) : item.action === 'actualizar' ? (
-                              <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-[#1D3557] border border-blue-200">
+                              <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-[#1D3557] border border-blue-200">
                                 Actualizar
                               </span>
                             ) : (
-                              <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
+                              <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
                                 Sin cambios
                               </span>
                             )}
                           </td>
-                          <td className="py-2 px-3 font-semibold text-[#1D3557] max-w-[180px] truncate">
+                          <td className="py-2 px-3 font-semibold text-[#0F172A] max-w-[180px] truncate">
                             {item.business.nombre}
                           </td>
                           <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
@@ -508,7 +546,7 @@ export function ExcelDatabaseModal({
                   </table>
                 </div>
                 {preview.rows.length > previewSlice.length && (
-                  <div className="px-3 py-2 bg-[#F8F9FA] border-t border-slate-200 text-[11px] text-slate-500">
+                  <div className="px-3 py-2 bg-[#F8FAFC] border-t border-slate-200 text-[11px] text-slate-500">
                     Mostrando primeros {previewSlice.length} de{' '}
                     {preview.rows.length} comercios listos para sincronizar.
                   </div>
@@ -519,11 +557,11 @@ export function ExcelDatabaseModal({
         </div>
 
         {/* Pie fijo */}
-        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-[#F8F9FA] flex flex-col sm:flex-row sm:items-center justify-end gap-2.5">
+        <div className="shrink-0 px-4 sm:px-6 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom,0px))] sm:pb-3.5 border-t border-slate-200 bg-[#F8FAFC] flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={handleClose}
-            className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs sm:text-sm font-semibold text-slate-700"
+            className="w-full sm:w-auto px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs sm:text-sm font-semibold text-slate-700 min-h-[44px]"
           >
             Cancelar
           </button>
@@ -536,10 +574,10 @@ export function ExcelDatabaseModal({
               (importMode === 'reemplazar' && !confirmReplace)
             }
             onClick={handleConfirmApply}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors min-h-[44px]"
           >
-            <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-            <span>Aplicar actualización a la base de datos</span>
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Aplicar actualización</span>
           </button>
         </div>
       </div>

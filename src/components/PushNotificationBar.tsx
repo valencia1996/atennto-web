@@ -457,7 +457,7 @@ export function PushNotificationBar({
                 <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
                   Días en los que aplica el silencio
                 </p>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-7 gap-1.5 max-w-xs">
                   {WEEK_DAYS.map((day) => {
                     const selected = quietHours.days.includes(day.id);
                     return (
@@ -468,7 +468,7 @@ export function PushNotificationBar({
                         aria-label={day.label}
                         title={day.label}
                         onClick={() => handleToggleDay(day.id)}
-                        className={`w-9 h-9 rounded-lg text-xs font-bold border transition-colors ${
+                        className={`h-10 rounded-lg text-xs font-bold border transition-colors ${
                           selected
                             ? 'bg-[#6B1724] text-white border-[#6B1724]'
                             : 'bg-[#F8F9FA] text-slate-600 border-slate-300 hover:bg-slate-100'
@@ -505,8 +505,9 @@ export function PushNotificationBar({
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                <span className="block font-bold text-[#1D3557]">
-                  🔕 Solo silenciar alertas sonoras (Recomendado)
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#1D3557]">
+                  <BellOff className="w-3.5 h-3.5 text-[#1B4332]" aria-hidden="true" />
+                  <span>Solo silenciar alertas sonoras (Recomendado)</span>
                 </span>
                 <span className="block text-[11px] text-slate-600 mt-0.5">
                   No suena el timbre ni vibra la notificación, pero los avisos

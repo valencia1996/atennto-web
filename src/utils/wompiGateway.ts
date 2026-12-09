@@ -1,6 +1,7 @@
 import { ATENNTO_CONNECTION_FEE_COP, type BusinessPlan } from '../data/directory';
+import { IS_DEV_SANDBOX } from '../config/brand';
 
-export type WompiGatewayMode = 'produccion';
+export type WompiGatewayMode = 'produccion' | 'sandbox';
 
 export type WompiFlowType =
   | 'carriel'
@@ -126,6 +127,13 @@ export function getWompiKeyEnvironment(
   const trimmed = (key || '').trim();
   if (!isValidWompiPublicKey(trimmed)) return 'sin_configurar';
   return /^pub_prod_/i.test(trimmed) ? 'produccion' : 'pruebas';
+}
+
+export function isSandboxWompiTransaction(tx: WompiTransactionRecord): boolean {
+  if (tx.modo === 'sandbox') return true;
+  if (/^(TEST-|SIM-|SBX-|WMP-TEST)/i.test(tx.id)) return true;
+  if (/sandbox|prueba|simula/i.test(tx.metodoPago || '')) return true;
+  return false;
 }
 
 export function buildDefaultWompiConfig(): WompiGatewayConfig {
@@ -294,7 +302,9 @@ export function openOfficialWompiWidget(params: {
   const publicKey = (params.config.wompiPublicKey || '').trim();
   if (!isValidWompiPublicKey(publicKey)) {
     params.onUnavailable(
-      'La pasarela Wompi aún no tiene configurada una llave pública válida (pub_prod_... o pub_test_...) en la Torre de Control o en VITE_WOMPI_PUBLIC_KEY.',
+      IS_DEV_SANDBOX
+        ? 'La pasarela Wompi aún no tiene configurada una llave pública válida (pub_prod_... o pub_test_...) en la Torre de Control o en VITE_WOMPI_PUBLIC_KEY.'
+        : 'La pasarela Wompi aún no tiene configurada una llave pública oficial de producción (pub_prod_...) en la Torre de Control o en VITE_WOMPI_PUBLIC_KEY.',
     );
     return;
   }
@@ -306,6 +316,18 @@ export function openOfficialWompiWidget(params: {
   if (typeof WidgetCheckout !== 'function') {
     params.onUnavailable(
       'El widget oficial de Wompi no está disponible en este momento. Verifica tu conexión a internet e intenta nuevamente.',
+    );
+    return;
+  }
+
+  const trimmedIntegrity =
+    typeof params.request.integritySignature === 'string'
+      ? params.request.integritySignature.trim()
+      : '';
+
+  if (!IS_DEV_SANDBOX && !trimmedIntegrity) {
+    params.onUnavailable(
+      'Pago bloqueado por seguridad: el servidor no emitió la firma de integridad de Wompi (signature.integrity).',
     );
     return;
   }
@@ -325,12 +347,9 @@ export function openOfficialWompiWidget(params: {
       publicKey,
       redirectUrl: params.config.urlRedireccion,
     };
-    if (
-      typeof params.request.integritySignature === 'string' &&
-      params.request.integritySignature.trim().length > 0
-    ) {
+    if (trimmedIntegrity.length > 0) {
       widgetOptions.signature = {
-        integrity: params.request.integritySignature.trim(),
+        integrity: trimmedIntegrity,
       };
     }
 

@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Award,
+  Bell,
+  BellOff,
   CheckCircle2,
   Clock,
+  CreditCard,
   ExternalLink,
   HardDrive,
   LocateFixed,
@@ -13,11 +16,13 @@ import {
   MapPin,
   Navigation,
   Package,
+  Power,
   Radio,
   ShieldAlert,
   ShieldCheck,
   Store,
   Truck,
+  User,
   Wallet,
   WifiOff,
   Zap,
@@ -35,12 +40,14 @@ import {
   evaluateCourierTrustForOrder,
   formatCop,
   getBusinessCoordinates,
+  getCourierApprovedVehicles,
   getOrderDeliveryCoordinates,
   getPackageTierConfig,
   isCourierOperational,
   isCourierPendingStatus,
   isCourierRejectedStatus,
   isCourierSuspendedStatus,
+  isMotorizedTransportMode,
   isOrderVeredal,
   isTransportEligibleForPackage,
   readOfflineRouteCache,
@@ -61,8 +68,81 @@ import { PushNotificationBar } from './PushNotificationBar';
 import type { DashboardPushControls } from './MerchantDashboard';
 import { getOrderBreakdown } from '../utils/dispatchRouting';
 import { COURIER_RECHARGE_PRESETS } from '../utils/wompiGateway';
+import { apiSaveCourierPayoutAccount } from '../utils/apiClient';
+import {
+  isMaskedSensitiveValue,
+  maskCourierPayoutAccount,
+  maskSensitiveValue,
+} from '../utils/piiMask';
 
-type CourierTab = 'mandados' | 'billetera' | 'cobertura';
+type CourierTab = 'mandados' | 'billetera' | 'cobertura' | 'perfil';
+
+const OFFLINE_OTP_QUEUE_STORAGE_KEY = 'atennto_courier_offline_otp_queue_v1';
+
+interface QueuedDeliveryConfirmation {
+  orderId: string;
+  orderCode: string;
+  courierId: string;
+  deliveryPin: string;
+  cashCollectedCop?: number;
+  queuedAt: number;
+}
+
+function readOfflineOtpQueue(): QueuedDeliveryConfirmation[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_OTP_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is QueuedDeliveryConfirmation =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof item.orderId === 'string' &&
+                typeof item.deliveryPin === 'string',
+            ),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineOtpQueue(queue: QueuedDeliveryConfirmation[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (queue.length === 0) {
+      window.localStorage.removeItem(OFFLINE_OTP_QUEUE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        OFFLINE_OTP_QUEUE_STORAGE_KEY,
+        JSON.stringify(queue),
+      );
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isLikelyNetworkFailure(
+  err: unknown,
+  errorText?: string,
+  networkErrorFlag?: boolean,
+): boolean {
+  if (networkErrorFlag) return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const combined = [
+    err instanceof Error ? err.message : typeof err === 'string' ? err : '',
+    errorText ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return /failed to fetch|networkerror|network request failed|load failed|conectar con el servidor|sin conexión|offline/.test(
+    combined,
+  );
+}
 
 interface CourierDashboardProps {
   courier: CourierRecord;
@@ -79,7 +159,11 @@ interface CourierDashboardProps {
     orderId: string,
     stage: CourierRouteStage,
     deliveryPin?: string,
-  ) => { ok: boolean; error?: string } | void;
+    cashCollectedCop?: number,
+  ) =>
+    | Promise<{ ok: boolean; error?: string; networkError?: boolean } | void>
+    | { ok: boolean; error?: string; networkError?: boolean }
+    | void;
   onRequestCourierPayout: (courierId: string, amount: number) => void;
   onRechargeCourierCredit?: (courierId: string, amountCop: number) => void;
   onBackToPublic: () => void;
@@ -112,8 +196,20 @@ export function CourierDashboard({
   pushNotifications,
 }: CourierDashboardProps) {
   const [activeTab, setActiveTab] = useState<CourierTab>('mandados');
+  const [pushPanelOpen, setPushPanelOpen] = useState(false);
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [selectedRechargeAmount, setSelectedRechargeAmount] = useState<number>(20000);
+  const [vehicleUpgradeTarget, setVehicleUpgradeTarget] =
+    useState<TransportModeId | null>(null);
+  const [upgradePlate, setUpgradePlate] = useState(courier.placa ?? '');
+  const [upgradeSoatExpiry, setUpgradeSoatExpiry] = useState(
+    courier.soatExpiryDate ?? '',
+  );
+  const [upgradeRtmExpiry, setUpgradeRtmExpiry] = useState(
+    courier.rtmExpiryDate ?? '',
+  );
+  const [upgradeNotice, setUpgradeNotice] = useState<string | null>(null);
+  const [coverageNotice, setCoverageNotice] = useState<string | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [openRouteMaps, setOpenRouteMaps] = useState<Record<string, boolean>>(
     {},
@@ -123,6 +219,10 @@ export function CourierDashboard({
   >({});
   const [showBlockedOrders, setShowBlockedOrders] = useState(false);
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
+  const [cashInputs, setCashInputs] = useState<Record<string, string>>({});
+  const [submittingOrderIds, setSubmittingOrderIds] = useState<
+    Record<string, boolean>
+  >({});
   const [otpErrors, setOtpErrors] = useState<Record<string, string>>({});
   const [isOfflineMode, setIsOfflineMode] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
@@ -130,21 +230,34 @@ export function CourierDashboard({
   const [offlineCache, setOfflineCache] = useState<
     Record<string, OfflineRouteCacheEntry>
   >(() => readOfflineRouteCache());
+  const [offlineOtpQueue, setOfflineOtpQueue] = useState<
+    QueuedDeliveryConfirmation[]
+  >(() => readOfflineOtpQueue());
+  const [offlineQueueNotice, setOfflineQueueNotice] = useState<string | null>(
+    null,
+  );
+  const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState(false);
 
-  // Formulario cuenta receptora del mandadero
+  // Formulario cuenta receptora del mandadero (titular y cédula bloqueados con identidad verificada)
   const [bank, setBank] = useState<CourierPayoutAccount['bank']>(
     courier.payoutAccount?.bank ?? 'Nequi',
   );
   const [accountNumber, setAccountNumber] = useState(
-    courier.payoutAccount?.accountNumber ?? courier.telefono,
+    courier.payoutAccount?.accountNumber
+      ? maskSensitiveValue(courier.payoutAccount.accountNumber)
+      : '',
   );
-  const [holderName, setHolderName] = useState(
-    courier.payoutAccount?.holderName ?? courier.nombre,
-  );
-  const [documentId, setDocumentId] = useState(
-    courier.payoutAccount?.documentId ?? courier.cedula ?? '',
-  );
+  const verifiedHolderName = courier.nombre;
+  const rawDocId = courier.cedula || courier.payoutAccount?.documentId || '';
+  const verifiedDocumentId = rawDocId
+    ? maskSensitiveValue(rawDocId)
+    : 'Pendiente de validación';
   const [walletNotice, setWalletNotice] = useState<string | null>(null);
+
+  const approvedVehicles = useMemo(
+    () => getCourierApprovedVehicles(courier),
+    [courier],
+  );
 
   const activeTransport =
     TRANSPORT_MODES.find((m) => m.id === courier.transportMode) ??
@@ -240,16 +353,95 @@ export function CourierDashboard({
     myCompletedMandados.length,
   ]);
 
+  const flushOfflineOtpQueue = async () => {
+    const currentQueue = readOfflineOtpQueue();
+    const myPending = currentQueue.filter((q) => q.courierId === courier.id);
+    if (myPending.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    setIsFlushingOfflineQueue(true);
+    let syncedCount = 0;
+    const remaining: QueuedDeliveryConfirmation[] = currentQueue.filter(
+      (q) => q.courierId !== courier.id,
+    );
+
+    for (const item of myPending) {
+      try {
+        const res = await onAdvanceRouteStage(
+          item.orderId,
+          'Entregado',
+          item.deliveryPin,
+          item.cashCollectedCop,
+        );
+        if (!res || res.ok) {
+          syncedCount += 1;
+          setOfflineCache(removeOfflineRouteCacheEntry(item.orderId));
+          setOtpInputs((prev) => {
+            const next = { ...prev };
+            delete next[item.orderId];
+            return next;
+          });
+          setCashInputs((prev) => {
+            const next = { ...prev };
+            delete next[item.orderId];
+            return next;
+          });
+          setOtpErrors((prev) => {
+            if (!prev[item.orderId]) return prev;
+            const next = { ...prev };
+            delete next[item.orderId];
+            return next;
+          });
+        } else if (isLikelyNetworkFailure(null, res.error, res.networkError)) {
+          remaining.push(item);
+        } else {
+          setOtpErrors((prev) => ({
+            ...prev,
+            [item.orderId]:
+              res.error ||
+              'El servidor rechazó la confirmación que estaba en cola. Verifica el PIN y el efectivo.',
+          }));
+        }
+      } catch (err) {
+        if (isLikelyNetworkFailure(err)) {
+          remaining.push(item);
+        } else {
+          setOtpErrors((prev) => ({
+            ...prev,
+            [item.orderId]:
+              'Error al enviar la confirmación en cola. Revisa los datos e intenta de nuevo.',
+          }));
+        }
+      }
+    }
+
+    saveOfflineOtpQueue(remaining);
+    setOfflineOtpQueue(remaining);
+    setIsFlushingOfflineQueue(false);
+
+    if (syncedCount > 0) {
+      setOfflineQueueNotice(
+        `Conexión recuperada: se sincronizó correctamente ${syncedCount} confirmación(es) OTP pendiente(s).`,
+      );
+    }
+  };
+
   useEffect(() => {
-    const handleOnline = () => setIsOfflineMode(false);
+    const handleOnline = () => {
+      setIsOfflineMode(false);
+      void flushOfflineOtpQueue();
+    };
     const handleOffline = () => setIsOfflineMode(true);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void flushOfflineOtpQueue();
+    }
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [courier.id]);
 
   // Guardar automáticamente coordenadas y referencia en caché local para zonas sin señal (sin ciclo en dependencias)
   useEffect(() => {
@@ -327,36 +519,129 @@ export function CourierDashboard({
     onAcceptMandado(order.id);
   };
 
-  const handleAdvanceWithCacheCleanup = (
+  const enqueueOfflineDeliveryConfirmation = (
     orderId: string,
-    stage: CourierRouteStage,
     deliveryPin?: string,
+    cashCollectedCop?: number,
   ) => {
-    const result = onAdvanceRouteStage(orderId, stage, deliveryPin);
-    if (result && !result.ok) {
-      setOtpErrors((prev) => ({
-        ...prev,
-        [orderId]:
-          result.error ||
-          'PIN de entrega incorrecto. Solicita el código de 4 dígitos al cliente.',
-      }));
-      return;
-    }
-
+    const order = orders.find((o) => o.id === orderId);
+    const entry: QueuedDeliveryConfirmation = {
+      orderId,
+      orderCode: order?.code || orderId,
+      courierId: courier.id,
+      deliveryPin: (deliveryPin ?? '').replace(/\D/g, '').trim(),
+      cashCollectedCop:
+        typeof cashCollectedCop === 'number' && Number.isFinite(cashCollectedCop)
+          ? Math.round(cashCollectedCop)
+          : undefined,
+      queuedAt: Date.now(),
+    };
+    const nextQueue = [
+      ...readOfflineOtpQueue().filter((q) => q.orderId !== orderId),
+      entry,
+    ];
+    saveOfflineOtpQueue(nextQueue);
+    setOfflineOtpQueue(nextQueue);
+    setOfflineQueueNotice(
+      'Sin señal: confirmación guardada en cola, se enviará al recuperar conexión',
+    );
     setOtpErrors((prev) => {
       if (!prev[orderId]) return prev;
       const next = { ...prev };
       delete next[orderId];
       return next;
     });
+  };
 
-    if (stage === 'Entregado') {
-      setOtpInputs((prev) => {
+  const handleAdvanceWithCacheCleanup = async (
+    orderId: string,
+    stage: CourierRouteStage,
+    deliveryPin?: string,
+    cashCollectedCop?: number,
+  ) => {
+    if (
+      stage === 'Entregado' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      enqueueOfflineDeliveryConfirmation(orderId, deliveryPin, cashCollectedCop);
+      return;
+    }
+
+    setSubmittingOrderIds((prev) => ({ ...prev, [orderId]: true }));
+    try {
+      const result = await onAdvanceRouteStage(
+        orderId,
+        stage,
+        deliveryPin,
+        cashCollectedCop,
+      );
+      if (result && !result.ok) {
+        if (
+          stage === 'Entregado' &&
+          isLikelyNetworkFailure(null, result.error, result.networkError)
+        ) {
+          enqueueOfflineDeliveryConfirmation(
+            orderId,
+            deliveryPin,
+            cashCollectedCop,
+          );
+          return;
+        }
+        setOtpErrors((prev) => ({
+          ...prev,
+          [orderId]:
+            result.error ||
+            'PIN de entrega o efectivo recaudado incorrecto. Verifica con el cliente.',
+        }));
+        return;
+      }
+
+      setOtpErrors((prev) => {
+        if (!prev[orderId]) return prev;
         const next = { ...prev };
         delete next[orderId];
         return next;
       });
-      setOfflineCache(removeOfflineRouteCacheEntry(orderId));
+
+      if (stage === 'Entregado') {
+        const nextQueue = readOfflineOtpQueue().filter(
+          (q) => q.orderId !== orderId,
+        );
+        saveOfflineOtpQueue(nextQueue);
+        setOfflineOtpQueue(nextQueue);
+        setOtpInputs((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+        setCashInputs((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+        setOfflineCache(removeOfflineRouteCacheEntry(orderId));
+      }
+    } catch (err) {
+      if (stage === 'Entregado' && isLikelyNetworkFailure(err)) {
+        enqueueOfflineDeliveryConfirmation(
+          orderId,
+          deliveryPin,
+          cashCollectedCop,
+        );
+      } else {
+        setOtpErrors((prev) => ({
+          ...prev,
+          [orderId]:
+            'No fue posible confirmar la entrega en este momento. Intenta de nuevo.',
+        }));
+      }
+    } finally {
+      setSubmittingOrderIds((prev) => {
+        const next = { ...prev };
+        delete next[orderId];
+        return next;
+      });
     }
   };
 
@@ -501,7 +786,7 @@ export function CourierDashboard({
               bolsilloId: b.bolsilloId,
               bolsilloNombre: b.bolsilloNombre,
               bolsilloIcono: b.bolsilloIcono,
-              categoriaCarga: b.categoriaCarga,
+              categoriaCarga: b.categoriaCarga ?? 'Encargo general / Paquetería',
               zonaLabel: b.zonaLabel,
               direccionDestino: b.direccionDestino,
               items: mappedItems,
@@ -533,43 +818,138 @@ export function CourierDashboard({
   };
 
   const handleSelectTransport = (mode: TransportModeId) => {
+    setUpgradeNotice(null);
+    if (isMotorizedTransportMode(mode) && !approvedVehicles.includes(mode)) {
+      setVehicleUpgradeTarget(mode);
+      return;
+    }
+    setVehicleUpgradeTarget(null);
     onUpdateCourier({ ...courier, transportMode: mode });
   };
 
-  const handleToggleCoverage = (zoneLabel: string) => {
-    const exists = courier.coverageZones.includes(zoneLabel);
-    const updatedZones = exists
-      ? courier.coverageZones.filter((z) => z !== zoneLabel)
-      : [...courier.coverageZones, zoneLabel];
-    onUpdateCourier({ ...courier, coverageZones: updatedZones });
-  };
-
-  const handleSavePayoutAccount = (e: FormEvent) => {
+  const handleSubmitVehicleUpgrade = (e: FormEvent) => {
     e.preventDefault();
-    setWalletNotice(null);
-    if (accountNumber.trim().length < 7 || holderName.trim().length < 2) {
-      setWalletNotice('Completa el número de cuenta/billetera y titular.');
+    if (!vehicleUpgradeTarget) return;
+    setUpgradeNotice(null);
+    const cleanPlate = upgradePlate.trim().toUpperCase();
+    if (cleanPlate.length < 5) {
+      setUpgradeNotice(
+        'Ingresa una placa válida (mínimo 5 caracteres) para consultar en el RUNT.',
+      );
+      return;
+    }
+    if (!upgradeSoatExpiry) {
+      setUpgradeNotice('Indica la fecha de vencimiento vigente del SOAT.');
+      return;
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (upgradeSoatExpiry < todayIso) {
+      setUpgradeNotice(
+        'El SOAT ingresado se encuentra vencido. Renueva tu póliza antes de solicitar habilitación.',
+      );
       return;
     }
     onUpdateCourier({
       ...courier,
-      payoutAccount: {
-        bank,
-        accountNumber: accountNumber.trim(),
-        holderName: holderName.trim(),
-        documentId: documentId.trim(),
+      pendingVehicleUpgrade: {
+        mode: vehicleUpgradeTarget,
+        plate: cleanPlate,
+        soatExpiry: upgradeSoatExpiry,
+        rtmExpiry: upgradeRtmExpiry || undefined,
+        requestedAt: Date.now(),
       },
     });
+    const targetLabel =
+      TRANSPORT_MODES.find((m) => m.id === vehicleUpgradeTarget)?.label ??
+      vehicleUpgradeTarget;
+    setUpgradeNotice(
+      `Solicitud enviada para habilitar ${targetLabel} (${cleanPlate}). Seguridad ATENNTO validará RUNT y SOAT antes de activarlo.`,
+    );
+    setVehicleUpgradeTarget(null);
+  };
+
+  const handleToggleCoverage = (zoneLabel: string) => {
+    setCoverageNotice(null);
+    const currentZones = courier.coverageZones ?? [];
+    const exists = currentZones.includes(zoneLabel);
+    if (!exists && !trustConfig.allowsVeredas && isOrderVeredal(zoneLabel)) {
+      setCoverageNotice(
+        'Las rutas veredales se habilitan automáticamente al alcanzar el Nivel 2 (20 entregas completadas).',
+      );
+      return;
+    }
+    const updatedZones = exists
+      ? currentZones.filter((z) => z !== zoneLabel)
+      : [...currentZones, zoneLabel];
+    onUpdateCourier({ ...courier, coverageZones: updatedZones });
+  };
+
+  const handleSavePayoutAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setWalletNotice(null);
+    const trimmedAccount = accountNumber.trim();
+    const isAlreadyMasked = isMaskedSensitiveValue(trimmedAccount);
+    const cleanDigits = trimmedAccount.replace(/\D/g, '');
+    if (!isAlreadyMasked && cleanDigits.length < 7) {
+      setWalletNotice('Ingresa un número de cuenta o celular válido.');
+      return;
+    }
+
+    const saveRes = await apiSaveCourierPayoutAccount({
+      bank,
+      accountNumber: trimmedAccount,
+      holderName: verifiedHolderName,
+      documentId: courier.cedula || courier.payoutAccount?.documentId || '',
+    });
+
+    if (!saveRes.ok) {
+      setWalletNotice(
+        saveRes.error ||
+          'No se pudo guardar la cuenta cifrada en el servidor. Verifica tu sesión e intenta nuevamente.',
+      );
+      return;
+    }
+
+    const maskedAccount =
+      maskCourierPayoutAccount({
+        bank,
+        accountNumber: saveRes.payoutAccount?.accountNumber || trimmedAccount,
+        holderName: verifiedHolderName,
+        documentId:
+          saveRes.payoutAccount?.documentId ||
+          courier.cedula ||
+          courier.payoutAccount?.documentId ||
+          '',
+      }) ?? {
+        bank,
+        accountNumber: maskSensitiveValue(trimmedAccount),
+        holderName: verifiedHolderName,
+        documentId: maskSensitiveValue(
+          courier.cedula || courier.payoutAccount?.documentId || '',
+        ),
+      };
+
+    setAccountNumber(maskedAccount.accountNumber);
+    onUpdateCourier({
+      ...courier,
+      payoutAccount: maskedAccount,
+    });
     setWalletNotice(
-      `Cuenta ${bank} (${accountNumber.trim()}) guardada para tus cobros.`,
+      `Cuenta ${bank} (${maskedAccount.accountNumber}) cifrada y guardada a nombre de ${verifiedHolderName}.`,
     );
   };
 
   const handlePayoutClick = () => {
     setWalletNotice(null);
+    if (isServiceBlocked) {
+      setWalletNotice(
+        'Los cortes de fletes estarán habilitados cuando Seguridad ATENNTO apruebe tu cuenta.',
+      );
+      return;
+    }
     if (availableToCashOut <= 0) {
       setWalletNotice(
-        'Aún no tienes fletes liberados disponibles para cobrar.',
+        'Aún no tienes fletes liberados disponibles para registrar corte.',
       );
       return;
     }
@@ -581,30 +961,76 @@ export function CourierDashboard({
     }
     onRequestCourierPayout(courier.id, availableToCashOut);
     setWalletNotice(
-      `Transferencia de ${formatCop(availableToCashOut)} enviada a ${courier.payoutAccount.bank}.`,
+      `Corte registrado por ${formatCop(availableToCashOut)} hacia ${courier.payoutAccount.bank}.`,
     );
   };
 
+  const navItems: Array<{
+    id: CourierTab;
+    label: string;
+    mobileLabel: string;
+    icon: typeof Truck;
+    badge?: number;
+  }> = [
+    {
+      id: 'mandados',
+      label: `Mandados (${availableMandados.length} disp. · ${myActiveMandados.length} en ruta)`,
+      mobileLabel: 'Mandados',
+      icon: Truck,
+      badge: myActiveMandados.length > 0 ? myActiveMandados.length : undefined,
+    },
+    {
+      id: 'billetera',
+      label: 'Billetera',
+      mobileLabel: 'Billetera',
+      icon: Wallet,
+    },
+    {
+      id: 'cobertura',
+      label: 'Rutas y Vehículo',
+      mobileLabel: 'Rutas',
+      icon: Navigation,
+    },
+    {
+      id: 'perfil',
+      label: 'Mi Perfil',
+      mobileLabel: 'Perfil',
+      icon: User,
+    },
+  ];
+
   return (
-    <div className="min-h-[calc(100dvh-4rem)] bg-[#F8F9FA] pb-20">
-      {/* Cabecera privada del Mandadero Rural */}
-      <div className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <AtenntoLogo className="h-7 sm:h-8 w-auto shrink-0" />
-              <div className="border-l border-slate-200 pl-4">
-                <p className="text-xs font-semibold text-[#1B4332]">
-                  Panel del Mandadero Rural · Aquí Fue Logística
-                </p>
-                <h1 className="font-display text-lg sm:text-xl font-bold text-[#1D3557]">
-                  {courier.nombre} · {activeTransport.emoji} {activeTransport.label}
-                </h1>
+    <div className="min-h-dvh bg-[#F8FAFC] pb-24 md:pb-16">
+      {/* Cabecera Operativa Compacta y Fija */}
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+              <AtenntoLogo className="h-11 sm:h-12 w-auto shrink-0" />
+              <div className="border-l border-slate-200 pl-2.5 sm:pl-3.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h1 className="font-display text-sm sm:text-base font-bold text-[#1D3557] truncate">
+                    {courier.nombre}
+                  </h1>
+                  <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-[#1D3557] shrink-0">
+                    N{trustConfig.levelNumber}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('cobertura')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B4332] hover:underline truncate max-w-full"
+                >
+                  <Truck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {activeTransport.label} · ≤{activeTransport.maxWeightKg} kg
+                  </span>
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* Interruptor de disponibilidad (bloqueado si está pendiente, rechazado o suspendido) */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Interruptor principal de disponibilidad (bloqueado si pending_review / suspendido / rechazado) */}
               <button
                 type="button"
                 disabled={isServiceBlocked}
@@ -619,7 +1045,7 @@ export function CourierDashboard({
                         ? 'Cuenta suspendida por Torre de Control'
                         : undefined
                 }
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold border transition-colors min-h-[42px] whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-bold border transition-colors min-h-[44px] whitespace-nowrap ${
                   isServiceBlocked
                     ? 'bg-rose-50 text-[#6B1724] border-[#6B1724]/30 cursor-not-allowed'
                     : courier.inService
@@ -629,78 +1055,97 @@ export function CourierDashboard({
               >
                 {isServiceBlocked ? (
                   <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : courier.inService ? (
+                  <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 ) : (
-                  <span aria-hidden="true">
-                    {courier.inService ? '🟢' : '⚪'}
-                  </span>
+                  <Power className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span>
+                <span className="hidden sm:inline">
                   {isPendingApproval
-                    ? 'Ponerse en servicio (Bloqueado · En validación)'
+                    ? 'En validación'
                     : isRejected
-                      ? 'Postulación rechazada'
+                      ? 'Rechazada'
                       : isDeactivated
-                        ? 'Cuenta suspendida'
+                        ? 'Suspendida'
                         : courier.inService
                           ? 'En servicio'
-                          : 'Ponerse en servicio'}
+                          : 'Fuera de servicio'}
                 </span>
+                <span className="sm:hidden">
+                  {isServiceBlocked
+                    ? 'Bloqueado'
+                    : courier.inService
+                      ? 'Activo'
+                      : 'Inactivo'}
+                </span>
+              </button>
+
+              {/* Botón compacto de alertas / notificaciones */}
+              <button
+                type="button"
+                onClick={() => setPushPanelOpen((prev) => !prev)}
+                aria-expanded={pushPanelOpen}
+                aria-label="Configurar alertas y notificaciones"
+                className={`inline-flex items-center justify-center w-11 h-11 rounded-lg border transition-colors ${
+                  pushPanelOpen
+                    ? 'bg-[#1D3557] text-white border-[#1D3557]'
+                    : pushNotifications.enabled
+                      ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25 hover:bg-emerald-100'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {pushNotifications.enabled ? (
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <BellOff className="w-4 h-4" aria-hidden="true" />
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={onBackToPublic}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#F8F9FA] hover:bg-slate-200/70 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px]"
+                className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F8FAFC] hover:bg-slate-200/70 border border-slate-300 text-xs font-semibold text-[#1D3557] min-h-[44px]"
               >
                 <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                <span>Portal Público</span>
+                <span>Portal</span>
               </button>
 
               <button
                 type="button"
                 onClick={onLogout}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold text-[#6B1724] hover:bg-rose-50 min-h-[42px] whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-[#6B1724] hover:bg-rose-50 min-h-[44px] whitespace-nowrap"
               >
                 <LogOut className="w-4 h-4" aria-hidden="true" />
-                <span>Cerrar Sesión</span>
+                <span>Salir</span>
               </button>
             </div>
           </div>
 
-          <PushNotificationBar
-            role="courier"
-            permission={pushNotifications.permission}
-            enabled={pushNotifications.enabled}
-            soundEnabled={pushNotifications.soundEnabled}
-            quietHours={pushNotifications.quietHours}
-            courierInService={courier.inService}
-            feedbackMessage={pushNotifications.feedbackMessage}
-            onEnable={pushNotifications.onEnable}
-            onToggleEnabled={pushNotifications.onToggleEnabled}
-            onToggleSound={pushNotifications.onToggleSound}
-            onUpdateQuietHours={pushNotifications.onUpdateQuietHours}
-            onSendTest={pushNotifications.onSendTest}
-          />
+          {pushPanelOpen && (
+            <div className="pt-1">
+              <PushNotificationBar
+                role="courier"
+                permission={pushNotifications.permission}
+                enabled={pushNotifications.enabled}
+                soundEnabled={pushNotifications.soundEnabled}
+                quietHours={pushNotifications.quietHours}
+                courierInService={courier.inService}
+                feedbackMessage={pushNotifications.feedbackMessage}
+                onEnable={pushNotifications.onEnable}
+                onToggleEnabled={pushNotifications.onToggleEnabled}
+                onToggleSound={pushNotifications.onToggleSound}
+                onUpdateQuietHours={pushNotifications.onUpdateQuietHours}
+                onSendTest={pushNotifications.onSendTest}
+              />
+            </div>
+          )}
 
-          {/* Selector de Pestañas del Mandadero */}
-          <div className="flex flex-wrap gap-2 pt-1">
-            {[
-              {
-                id: 'mandados' as CourierTab,
-                label: `Mandados (${availableMandados.length} disp. · ${myActiveMandados.length} en ruta)`,
-                icon: Truck,
-              },
-              {
-                id: 'billetera' as CourierTab,
-                label: 'Billetera del Mandadero',
-                icon: Wallet,
-              },
-              {
-                id: 'cobertura' as CourierTab,
-                label: 'Transporte y Rutas Veredales',
-                icon: Navigation,
-              },
-            ].map((item) => {
+          {/* Navegación Desktop (oculta en móvil; móvil usa Bottom Tab Bar fija) */}
+          <nav
+            aria-label="Secciones del panel de mandadero"
+            className="hidden md:flex flex-wrap gap-2 pt-0.5"
+          >
+            {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
@@ -708,10 +1153,10 @@ export function CourierDashboard({
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[42px] ${
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[40px] ${
                     active
                       ? 'bg-[#6B1724] text-white'
-                      : 'bg-[#F8F9FA] text-[#1D3557] border border-slate-200 hover:bg-slate-100'
+                      : 'bg-[#F8FAFC] text-[#1D3557] border border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   <Icon className="w-4 h-4" aria-hidden="true" />
@@ -719,11 +1164,11 @@ export function CourierDashboard({
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
-      </div>
+      </header>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
         {isDeactivated && (
           <div className="bg-rose-50 border border-[#6B1724]/30 text-[#6B1724] rounded-xl px-4 py-3.5 text-xs sm:text-sm font-semibold space-y-1">
             <p className="inline-flex items-center gap-1.5 font-bold">
@@ -765,168 +1210,35 @@ export function CourierDashboard({
               <span>Cuenta en revisión de seguridad (Pendiente de aprobación)</span>
             </p>
             <p className="leading-relaxed">
-              Tu perfil está en proceso de validación documental y antecedentes
-              por el equipo de seguridad de ATENNTO. Acércate a nuestro punto
-              físico en Cisneros para activar tu cuenta.
+              Tu perfil está en validación documental y de antecedentes por el
+              equipo de ATENNTO. Mientras tanto, el botón En servicio, las
+              recargas de cupo y los cortes de fletes permanecen bloqueados.
             </p>
           </div>
         )}
 
-        {/* Indicador de Escalonamiento de Confianza por Niveles */}
-        <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                <span className="inline-flex items-center gap-1 font-bold text-[#1D3557]">
-                  <Award className="w-4 h-4 text-[#6B1724]" aria-hidden="true" />
-                  <span>{trustConfig.label}</span>
-                </span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span className="text-slate-600">{trustConfig.subtitle}</span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span className="font-mono font-semibold text-[#1B4332] tabular-nums">
-                  {completedDeliveriesCount} entrega(s) cerradas con OTP ·{' '}
-                  {courier.reputationPoints ?? 0} pts reputación
-                </span>
-              </div>
-              <p className="text-xs text-slate-600">{trustConfig.summaryRule}</p>
-            </div>
-
-            {trustConfig.nextMilestoneDeliveries !== null ? (
-              <div className="md:w-64 space-y-1 shrink-0">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-[#1D3557]">
-                  <span>Progreso al siguiente nivel</span>
-                  <span className="font-mono tabular-nums">
-                    {Math.min(
-                      completedDeliveriesCount,
-                      trustConfig.nextMilestoneDeliveries,
-                    )}{' '}
-                    / {trustConfig.nextMilestoneDeliveries} pedidos
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 overflow-hidden border border-slate-200">
-                  <div
-                    className="h-full bg-[#1B4332] transition-all"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(
-                          (completedDeliveriesCount /
-                            trustConfig.nextMilestoneDeliveries) *
-                            100,
-                        ),
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ) : (
-              <span className="text-xs font-bold text-[#1B4332] shrink-0">
-                Rango máximo de confianza alcanzado
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 text-xs">
-            <div className="bg-[#F8F9FA] rounded-lg px-3 py-2 border border-slate-200/80">
-              <span className="text-[11px] text-slate-500 block">
-                Tope de valor en mercancía
-              </span>
-              <span className="font-mono font-bold text-[#1D3557] tabular-nums">
-                {trustConfig.maxMerchandiseValue !== null
-                  ? `Hasta ${formatCop(trustConfig.maxMerchandiseValue)}`
-                  : 'Sin tope (Alto valor)'}
-              </span>
-            </div>
-            <div className="bg-[#F8F9FA] rounded-lg px-3 py-2 border border-slate-200/80">
-              <span className="text-[11px] text-slate-500 block">
-                Rutas veredales
-              </span>
-              <span
-                className={`font-bold ${
-                  trustConfig.allowsVeredas ? 'text-[#1B4332]' : 'text-amber-800'
-                }`}
-              >
-                {trustConfig.allowsVeredas
-                  ? 'Habilitadas'
-                  : 'Se desbloquean en Nivel 2'}
-              </span>
-            </div>
-            <div className="bg-[#F8F9FA] rounded-lg px-3 py-2 border border-slate-200/80">
-              <span className="text-[11px] text-slate-500 block">
-                Compras multitienda complejas
-              </span>
-              <span
-                className={`font-bold ${
-                  trustConfig.allowsMultistore
-                    ? 'text-[#1B4332]'
-                    : 'text-amber-800'
-                }`}
-              >
-                {trustConfig.allowsMultistore
-                  ? 'Habilitadas'
-                  : 'Se desbloquean en Nivel 3'}
-              </span>
-            </div>
-          </div>
-        </section>
         {activeTab === 'mandados' && (
           <>
-            {/* Selector rápido multimodal de transporte con velocidad real y capacidad */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm sm:text-base font-bold text-[#1D3557]">
-                    Vehículo o medio de transporte activo
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Define tu velocidad promedio para calcular tiempos y filtra
-                    automáticamente paquetes aptos para tu carga (
-                    {activeTransport.capacityLabel}).
-                  </p>
-                </div>
-                <span className="text-xs font-mono font-semibold text-[#1B4332] bg-emerald-50 border border-[#1B4332]/20 px-2.5 py-1 rounded-lg self-start sm:self-center tabular-nums">
-                  {activeTransport.avgSpeedKmh} km/h · Máx.{' '}
+            {/* Barra compacta de estado operativo (sin empujar mandados hacia abajo) */}
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1 font-bold text-[#1D3557]">
+                  <Award className="w-3.5 h-3.5 text-[#6B1724]" aria-hidden="true" />
+                  <span>{trustConfig.label}</span>
+                </span>
+                <span className="text-slate-500 font-mono tabular-nums">
+                  {activeTransport.label} · {activeTransport.avgSpeedKmh} km/h · ≤
                   {activeTransport.maxWeightKg} kg
                 </span>
               </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
-                {TRANSPORT_MODES.map((mode) => {
-                  const selected = courier.transportMode === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => handleSelectTransport(mode.id)}
-                      className={`p-2.5 rounded-xl border text-left transition-all ${
-                        selected
-                          ? 'bg-[#1B4332] text-white border-[#1B4332] shadow-sm'
-                          : 'bg-[#F8F9FA] text-[#1D3557] border-slate-200 hover:border-[#1B4332]/50'
-                      }`}
-                    >
-                      <span className="text-lg block mb-0.5" aria-hidden="true">
-                        {mode.emoji}
-                      </span>
-                      <span className="block text-xs font-bold leading-tight">
-                        {mode.label}
-                      </span>
-                      <span
-                        className={`block text-[10px] font-mono mt-1 tabular-nums ${
-                          selected ? 'text-emerald-100' : 'text-slate-500'
-                        }`}
-                      >
-                        {mode.avgSpeedKmh} km/h · ≤{mode.maxWeightKg} kg
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+              <button
+                type="button"
+                onClick={() => setActiveTab('cobertura')}
+                className="text-xs font-semibold text-[#6B1724] hover:underline"
+              >
+                Cambiar vehículo o rutas
+              </button>
+            </div>
 
             {/* Control de ruta en tiempo real (Mis mandados aceptados) */}
             {myActiveMandados.length > 0 && (
@@ -972,21 +1284,68 @@ export function CourierDashboard({
                   </p>
                 )}
 
+                {(offlineQueueNotice ||
+                  offlineOtpQueue.some((q) => q.courierId === courier.id)) && (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#1D3557]">
+                        {offlineQueueNotice ||
+                          'Sin señal: confirmación guardada en cola, se enviará al recuperar conexión'}
+                      </p>
+                      {offlineOtpQueue.filter((q) => q.courierId === courier.id)
+                        .length > 0 && (
+                        <p className="text-[11px] text-amber-900">
+                          {
+                            offlineOtpQueue.filter(
+                              (q) => q.courierId === courier.id,
+                            ).length
+                          }{' '}
+                          confirmación(es) OTP pendiente(s) de sincronización en
+                          este dispositivo.
+                        </p>
+                      )}
+                    </div>
+                    {offlineOtpQueue.some((q) => q.courierId === courier.id) &&
+                      !isOfflineMode && (
+                        <button
+                          type="button"
+                          disabled={isFlushingOfflineQueue}
+                          onClick={() => void flushOfflineOtpQueue()}
+                          className="px-3 py-1.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] disabled:opacity-60 text-white text-xs font-bold shrink-0"
+                        >
+                          {isFlushingOfflineQueue
+                            ? 'Sincronizando...'
+                            : 'Reintentar ahora'}
+                        </button>
+                      )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   {myActiveMandados.map((order) => {
                     const store = getStore(order.businessId);
                     const cachedRoute = offlineCache[order.id];
                     const currentStage = order.courierRouteStage ?? 'Pendiente';
                     const routeInfo = getBatchPocketsForOrder(order);
-                    const storeCoords = cachedRoute
-                      ? { lat: cachedRoute.storeLat, lng: cachedRoute.storeLng }
-                      : getBusinessCoordinates(store);
-                    const deliveryCoords = cachedRoute
-                      ? {
-                          lat: cachedRoute.deliveryLat,
-                          lng: cachedRoute.deliveryLng,
-                        }
-                      : getOrderDeliveryCoordinates(order);
+                    const fallbackStoreCoords = getBusinessCoordinates(store);
+                    const storeCoords =
+                      typeof cachedRoute?.storeLat === 'number' &&
+                      typeof cachedRoute?.storeLng === 'number'
+                        ? { lat: cachedRoute.storeLat, lng: cachedRoute.storeLng }
+                        : fallbackStoreCoords;
+                    const fallbackDeliveryCoords =
+                      getOrderDeliveryCoordinates(order);
+                    const deliveryCoords =
+                      typeof cachedRoute?.deliveryLat === 'number' &&
+                      typeof cachedRoute?.deliveryLng === 'number'
+                        ? {
+                            lat: cachedRoute.deliveryLat,
+                            lng: cachedRoute.deliveryLng,
+                          }
+                        : fallbackDeliveryCoords;
                     const courierCoords =
                       typeof courier.lat === 'number' &&
                       typeof courier.lng === 'number'
@@ -1390,15 +1749,33 @@ export function CourierDashboard({
                             })}
                           </div>
 
-                          {/* Cierre protegido por PIN OTP de 4 dígitos */}
+                          {/* Cierre protegido por PIN OTP de 4 dígitos y conciliación de efectivo */}
                           {(() => {
-                            const requiresPin = Boolean(order.deliveryPin);
+                            const breakdown = getOrderBreakdown(order);
+                            const isCashOnDelivery =
+                              !order.paidOnline &&
+                              (!order.paymentMethod ||
+                                order.paymentMethod === 'contra_entrega' ||
+                                String(order.paymentMethod) === 'efectivo');
                             const enteredPin = otpInputs[order.id] ?? '';
+                            const enteredCashRaw = cashInputs[order.id] ?? '';
+                            const parsedCash =
+                              enteredCashRaw.trim().length > 0
+                                ? Number(enteredCashRaw.replace(/\D/g, ''))
+                                : NaN;
+                            const isSubmitting = Boolean(
+                              submittingOrderIds[order.id],
+                            );
                             const pinError = otpErrors[order.id];
-                            const isPinFormatReady =
-                              !requiresPin || /^\d{4}$/.test(enteredPin);
+                            const isPinFormatReady = /^\d{4}$/.test(enteredPin);
+                            const isCashFormatReady =
+                              !isCashOnDelivery ||
+                              (Number.isFinite(parsedCash) && parsedCash > 0);
                             const canSubmitDelivery =
-                              currentStage === 'En camino' && isPinFormatReady;
+                              currentStage === 'En camino' &&
+                              isPinFormatReady &&
+                              isCashFormatReady &&
+                              !isSubmitting;
 
                             return (
                               <div className="rounded-xl border border-[#1D3557]/25 bg-[#F8F9FA] p-3.5 space-y-2.5">
@@ -1414,32 +1791,75 @@ export function CourierDashboard({
                                   </p>
                                   <span className="text-[11px] font-semibold text-slate-500">
                                     {currentStage === 'En camino'
-                                      ? 'Pide el PIN al cliente al entregar'
+                                      ? isCashOnDelivery
+                                        ? 'Pide el PIN al cliente y confirma efectivo recaudado'
+                                        : 'Pide el PIN al cliente al entregar'
                                       : 'Marca "En camino" antes de cerrar'}
                                   </span>
                                 </div>
 
                                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                                  {requiresPin && (
+                                  <div className="sm:w-44">
+                                    <label
+                                      htmlFor={`otp-pin-${order.id}`}
+                                      className="sr-only"
+                                    >
+                                      PIN de Entrega de 4 dígitos
+                                    </label>
+                                    <input
+                                      id={`otp-pin-${order.id}`}
+                                      type="text"
+                                      inputMode="numeric"
+                                      maxLength={4}
+                                      value={enteredPin}
+                                      disabled={
+                                        currentStage !== 'En camino' ||
+                                        isSubmitting
+                                      }
+                                      onChange={(e) => {
+                                        const digits = e.target.value
+                                          .replace(/\D/g, '')
+                                          .slice(0, 4);
+                                        setOtpInputs((prev) => ({
+                                          ...prev,
+                                          [order.id]: digits,
+                                        }));
+                                        if (otpErrors[order.id]) {
+                                          setOtpErrors((prev) => {
+                                            const next = { ...prev };
+                                            delete next[order.id];
+                                            return next;
+                                          });
+                                        }
+                                      }}
+                                      placeholder="PIN de 4 dígitos"
+                                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-center font-mono text-sm font-bold tracking-[0.25em] text-[#1D3557] tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D3557]/25 focus:border-[#1D3557]"
+                                    />
+                                  </div>
+
+                                  {isCashOnDelivery && (
                                     <div className="sm:w-48">
                                       <label
-                                        htmlFor={`otp-pin-${order.id}`}
+                                        htmlFor={`cash-collected-${order.id}`}
                                         className="sr-only"
                                       >
-                                        PIN de Entrega de 4 dígitos
+                                        Efectivo recaudado en COP
                                       </label>
                                       <input
-                                        id={`otp-pin-${order.id}`}
+                                        id={`cash-collected-${order.id}`}
                                         type="text"
                                         inputMode="numeric"
-                                        maxLength={4}
-                                        value={enteredPin}
-                                        disabled={currentStage !== 'En camino'}
+                                        value={enteredCashRaw}
+                                        disabled={
+                                          currentStage !== 'En camino' ||
+                                          isSubmitting
+                                        }
                                         onChange={(e) => {
-                                          const digits = e.target.value
-                                            .replace(/\D/g, '')
-                                            .slice(0, 4);
-                                          setOtpInputs((prev) => ({
+                                          const digits = e.target.value.replace(
+                                            /\D/g,
+                                            '',
+                                          );
+                                          setCashInputs((prev) => ({
                                             ...prev,
                                             [order.id]: digits,
                                           }));
@@ -1451,8 +1871,8 @@ export function CourierDashboard({
                                             });
                                           }
                                         }}
-                                        placeholder="PIN de 4 dígitos"
-                                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-center font-mono text-sm font-bold tracking-[0.25em] text-[#1D3557] tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D3557]/25 focus:border-[#1D3557]"
+                                        placeholder={`Efectivo (${breakdown.totalDoorAmount})`}
+                                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white font-mono text-sm font-bold text-[#1B4332] tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1B4332]/25 focus:border-[#1B4332]"
                                       />
                                     </div>
                                   )}
@@ -1461,10 +1881,13 @@ export function CourierDashboard({
                                     type="button"
                                     disabled={!canSubmitDelivery}
                                     onClick={() =>
-                                      handleAdvanceWithCacheCleanup(
+                                      void handleAdvanceWithCacheCleanup(
                                         order.id,
                                         'Entregado',
                                         enteredPin,
+                                        isCashOnDelivery
+                                          ? parsedCash
+                                          : undefined,
                                       )
                                     }
                                     className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-bold border transition-colors min-h-[44px] ${
@@ -1485,7 +1908,9 @@ export function CourierDashboard({
                                       />
                                     )}
                                     <span>
-                                      Marcar como Entregado y Cobrado
+                                      {isSubmitting
+                                        ? 'Validando en servidor...'
+                                        : 'Marcar como Entregado y Cobrado'}
                                     </span>
                                   </button>
                                 </div>
@@ -1850,7 +2275,7 @@ export function CourierDashboard({
         )}
 
         {activeTab === 'billetera' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             {/* Resumen de fletes del mandadero (Liquidación Directa Contra Entrega) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
@@ -1865,21 +2290,37 @@ export function CourierDashboard({
                 </p>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                 <p className="text-xs font-semibold text-[#1B4332]">
-                  Fletes Entregados y Liquidados
+                  Fletes Entregados y Liquidables
                 </p>
                 <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
                   {formatCop(availableToCashOut)}
                 </p>
                 <button
                   type="button"
+                  disabled={isServiceBlocked || availableToCashOut <= 0}
                   onClick={handlePayoutClick}
-                  className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold transition-colors"
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[42px] ${
+                    isServiceBlocked || availableToCashOut <= 0
+                      ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                      : 'bg-[#1B4332] hover:bg-[#2D6A4F] text-white'
+                  }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isServiceBlocked ? (
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
                   <span>Registrar corte de fletes</span>
                 </button>
+                {(isServiceBlocked || availableToCashOut <= 0) && (
+                  <p className="text-[11px] text-slate-500">
+                    {isServiceBlocked
+                      ? 'Disponible al aprobar tu cuenta.'
+                      : 'Completa entregas para acumular saldo liquidable.'}
+                  </p>
+                )}
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
@@ -1895,7 +2336,7 @@ export function CourierDashboard({
               </div>
             </div>
 
-            {/* Recarga de Cupo de Trabajo vía Wompi (Nequi / PSE / Tarjetas) */}
+            {/* Recarga de Cupo de Trabajo vía Wompi (bloqueada en pending_review) */}
             {onRechargeCourierCredit && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1915,15 +2356,34 @@ export function CourierDashboard({
 
                   <button
                     type="button"
+                    disabled={isServiceBlocked}
                     onClick={() => setRechargeOpen((prev) => !prev)}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap min-h-[44px]"
+                    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap min-h-[44px] ${
+                      isServiceBlocked
+                        ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                        : 'bg-[#6B1724] hover:bg-[#58121D] text-white'
+                    }`}
                   >
-                    <Zap className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>⚡ Recargar Cupo de Trabajo</span>
+                    {isServiceBlocked ? (
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Zap className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Recargar Cupo de Trabajo</span>
                   </button>
                 </div>
 
-                {rechargeOpen && (
+                {isServiceBlocked && (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Podrás recargar cupo en cuanto tu cuenta sea aprobada por
+                      Seguridad ATENNTO.
+                    </span>
+                  </p>
+                )}
+
+                {!isServiceBlocked && rechargeOpen && (
                   <div className="pt-4 border-t border-slate-200 space-y-3">
                     <p className="text-xs font-semibold text-[#1D3557]">
                       Selecciona el monto a recargar en línea vía Wompi (Nequi,
@@ -1937,10 +2397,10 @@ export function CourierDashboard({
                             key={amt}
                             type="button"
                             onClick={() => setSelectedRechargeAmount(amt)}
-                            className={`px-4 py-2.5 rounded-lg font-mono text-xs sm:text-sm font-bold border transition-colors min-h-[42px] ${
+                            className={`px-4 py-2.5 rounded-lg font-mono text-xs sm:text-sm font-bold border transition-colors min-h-[44px] ${
                               isSelected
                                 ? 'bg-[#1D3557] text-white border-[#1D3557]'
-                                : 'bg-[#F8F9FA] text-[#1D3557] border-slate-300 hover:bg-slate-100'
+                                : 'bg-[#F8FAFC] text-[#1D3557] border-slate-300 hover:bg-slate-100'
                             }`}
                           >
                             {formatCop(amt)}
@@ -1950,8 +2410,8 @@ export function CourierDashboard({
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <p className="text-[11px] text-slate-600">
-                        Tu saldo operativo se acredita al instante tras la
-                        aprobación bancaria en Wompi.
+                        Tu saldo operativo se acredita tras la validación
+                        bancaria en Wompi.
                       </p>
                       <button
                         type="button"
@@ -1964,8 +2424,9 @@ export function CourierDashboard({
                         }}
                         className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs sm:text-sm font-bold transition-colors min-h-[44px]"
                       >
+                        <CreditCard className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
-                          🚀 Pagar {formatCop(selectedRechargeAmount)} con Wompi
+                          Pagar {formatCop(selectedRechargeAmount)} con Wompi
                         </span>
                       </button>
                     </div>
@@ -1981,14 +2442,20 @@ export function CourierDashboard({
               </div>
             )}
 
-            {/* Cuenta de dispersión del mandadero */}
+            {/* Cuenta de dispersión del mandadero (identidad bloqueada para evitar desvío a terceros) */}
             <form
               onSubmit={handleSavePayoutAccount}
               className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
             >
-              <h2 className="font-display text-lg font-bold text-[#1D3557]">
-                Cuenta de Dispersión de Fletes
-              </h2>
+              <div className="space-y-1">
+                <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                  Cuenta de Dispersión de Fletes
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Por seguridad, el titular y la cédula se vinculan de forma
+                  inmutable a tu registro verificado.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                 <div className="space-y-1">
                   <label className="block text-xs font-semibold text-[#1D3557]">
@@ -1999,7 +2466,7 @@ export function CourierDashboard({
                     onChange={(e) =>
                       setBank(e.target.value as CourierPayoutAccount['bank'])
                     }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                   >
                     <option value="Nequi">Nequi</option>
                     <option value="Daviplata">Daviplata</option>
@@ -2013,34 +2480,37 @@ export function CourierDashboard({
                     Número celular / cuenta
                   </label>
                   <input
-                    type="text"
+                    type="tel"
                     value={accountNumber}
                     onChange={(e) => setAccountNumber(e.target.value)}
                     placeholder="312 740 8815"
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-[#1D3557]">
-                    Titular
+                  <label className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D3557]">
+                    <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                    <span>Titular verificado</span>
                   </label>
                   <input
                     type="text"
-                    value={holderName}
-                    onChange={(e) => setHolderName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    value={verifiedHolderName}
+                    readOnly
+                    aria-readonly="true"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-sm cursor-not-allowed min-h-[44px]"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-[#1D3557]">
-                    Cédula
+                  <label className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D3557]">
+                    <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                    <span>Cédula verificada</span>
                   </label>
                   <input
                     type="text"
-                    value={documentId}
-                    onChange={(e) => setDocumentId(e.target.value)}
-                    placeholder="Ej. 71.420.918"
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    value={verifiedDocumentId}
+                    readOnly
+                    aria-readonly="true"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 font-mono text-sm cursor-not-allowed min-h-[44px]"
                   />
                 </div>
               </div>
@@ -2088,51 +2558,476 @@ export function CourierDashboard({
         )}
 
         {activeTab === 'cobertura' && (
-          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
-            <div className="space-y-1">
-              <h2 className="font-display text-lg font-bold text-[#1D3557]">
-                Cobertura de Entrega en Cisneros y Veredas
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600">
-                Marca las rutas urbanas y veredales que cubres con tu transporte actual ({activeTransport.emoji} {activeTransport.label}).
-              </p>
-            </div>
+          <div className="space-y-5">
+            {/* Control estricto de vehículos aprobados (anti-evasión RUNT/SOAT) */}
+            <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                    Vehículo o Medio de Transporte Activo
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Puedes alternar libremente entre medios no motorizados y tus
+                    vehículos motorizados ya aprobados por Seguridad ATENNTO.
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-semibold text-[#1B4332] bg-emerald-50 border border-[#1B4332]/20 px-2.5 py-1 rounded-lg self-start sm:self-center tabular-nums">
+                  {activeTransport.avgSpeedKmh} km/h · Máx.{' '}
+                  {activeTransport.maxWeightKg} kg
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {CISNEROS_DELIVERY_ZONES.map((z) => {
-                const active = courier.coverageZones.includes(z.label);
-                return (
-                  <button
-                    key={z.id}
-                    type="button"
-                    onClick={() => handleToggleCoverage(z.label)}
-                    className={`text-left p-4 rounded-xl border transition-all ${
-                      active
-                        ? 'bg-emerald-50/70 border-2 border-[#1B4332]'
-                        : 'bg-[#F8F9FA] border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#6B1724]">
-                        {z.kind}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {TRANSPORT_MODES.map((mode) => {
+                  const selected = courier.transportMode === mode.id;
+                  const needsApproval =
+                    isMotorizedTransportMode(mode.id) &&
+                    !approvedVehicles.includes(mode.id);
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => handleSelectTransport(mode.id)}
+                      className={`p-3 rounded-xl border text-left transition-all min-h-[82px] ${
+                        selected
+                          ? 'bg-[#1B4332] text-white border-[#1B4332] shadow-sm'
+                          : needsApproval
+                            ? 'bg-slate-50 text-slate-700 border-slate-200 hover:border-amber-400'
+                            : 'bg-[#F8FAFC] text-[#1D3557] border-slate-200 hover:border-[#1B4332]/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span className="text-xs font-bold leading-tight">
+                          {mode.label}
+                        </span>
+                        {needsApproval ? (
+                          <Lock
+                            className="w-3.5 h-3.5 text-amber-600 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : selected ? (
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-emerald-200 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </div>
+                      <span
+                        className={`block text-[11px] font-mono tabular-nums ${
+                          selected ? 'text-emerald-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {mode.avgSpeedKmh} km/h · ≤{mode.maxWeightKg} kg
                       </span>
-                      <span className="font-mono text-xs font-bold text-[#1B4332] tabular-nums">
-                        {formatCop(z.fee)}
+                      {needsApproval && (
+                        <span className="block text-[10px] font-semibold text-amber-700 mt-1">
+                          Requiere RUNT / SOAT
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {courier.pendingVehicleUpgrade && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs flex items-start gap-2">
+                  <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="font-bold">
+                      Solicitud de habilitación en revisión:{' '}
+                      {TRANSPORT_MODES.find(
+                        (m) => m.id === courier.pendingVehicleUpgrade?.mode,
+                      )?.label ?? courier.pendingVehicleUpgrade.mode}{' '}
+                      (Placa {courier.pendingVehicleUpgrade.plate})
+                    </p>
+                    <p className="text-amber-800 mt-0.5">
+                      SOAT vigente hasta {courier.pendingVehicleUpgrade.soatExpiry}.
+                      Te notificaremos cuando Torre de Control confirme el RUNT.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {upgradeNotice && (
+                <div className="bg-emerald-50 border border-[#1B4332]/30 text-[#1B4332] rounded-xl px-4 py-3 text-xs font-semibold">
+                  {upgradeNotice}
+                </div>
+              )}
+
+              {vehicleUpgradeTarget && (
+                <form
+                  onSubmit={handleSubmitVehicleUpgrade}
+                  className="bg-[#F8FAFC] border border-amber-300 rounded-xl p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#1D3557]">
+                        Solicitar habilitación de{' '}
+                        {TRANSPORT_MODES.find(
+                          (m) => m.id === vehicleUpgradeTarget,
+                        )?.label ?? vehicleUpgradeTarget}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Para operar vehículos motorizados debes registrar placa
+                        y SOAT vigentes para auditoría en el RUNT.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVehicleUpgradeTarget(null)}
+                      className="text-xs font-semibold text-slate-500 hover:text-[#6B1724]"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-[#1D3557]">
+                        Placa del vehículo
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={upgradePlate}
+                        onChange={(e) =>
+                          setUpgradePlate(e.target.value.toUpperCase())
+                        }
+                        placeholder="Ej. ABC12D"
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-mono uppercase min-h-[44px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-[#1D3557]">
+                        Vencimiento SOAT
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={upgradeSoatExpiry}
+                        onChange={(e) => setUpgradeSoatExpiry(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-sm min-h-[44px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-[#1D3557]">
+                        Vencimiento Técnico-Mecánica (opcional)
+                      </label>
+                      <input
+                        type="date"
+                        value={upgradeRtmExpiry}
+                        onChange={(e) => setUpgradeRtmExpiry(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-sm min-h-[44px]"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-bold min-h-[44px]"
+                  >
+                    Enviar documentos a Seguridad ATENNTO
+                  </button>
+                </form>
+              )}
+            </section>
+
+            {/* Cobertura de Rutas Urbanas y Veredales (con bloqueo N1/N2/N3) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="space-y-1">
+                <h2 className="font-display text-lg font-bold text-[#1D3557]">
+                  Cobertura de Entrega en Cisneros y Veredas
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Marca las rutas que cubres con tu transporte actual (
+                  {activeTransport.label}).
+                  {!trustConfig.allowsVeredas &&
+                    ' Las rutas veredales se habilitan a partir del Nivel 2.'}
+                </p>
+              </div>
+
+              {coverageNotice && (
+                <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 text-xs font-semibold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{coverageNotice}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {CISNEROS_DELIVERY_ZONES.map((z) => {
+                  const active = (courier.coverageZones ?? []).includes(z.label);
+                  const veredalLocked =
+                    !trustConfig.allowsVeredas && isOrderVeredal(z.label);
+                  return (
+                    <button
+                      key={z.id}
+                      type="button"
+                      disabled={veredalLocked && !active}
+                      onClick={() => handleToggleCoverage(z.label)}
+                      className={`text-left p-4 rounded-xl border transition-all min-h-[88px] ${
+                        veredalLocked && !active
+                          ? 'bg-slate-50 border-slate-200 opacity-75 cursor-not-allowed'
+                          : active
+                            ? 'bg-emerald-50/70 border-2 border-[#1B4332]'
+                            : 'bg-[#F8FAFC] border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#6B1724]">
+                          {z.kind}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-[#1B4332] tabular-nums">
+                          {formatCop(z.fee)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-bold text-[#1D3557] mt-1">
+                        {z.label}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-1 inline-flex items-center gap-1">
+                        {veredalLocked && !active ? (
+                          <>
+                            <Lock
+                              className="w-3 h-3 text-amber-700 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="text-amber-800 font-semibold">
+                              Disponible desde Nivel 2
+                            </span>
+                          </>
+                        ) : active ? (
+                          <span className="text-[#1B4332] font-semibold">
+                            Ruta activa en tu perfil
+                          </span>
+                        ) : (
+                          'Tocar para activar'
+                        )}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'perfil' && (
+          <div className="space-y-5">
+            {/* Indicador de Escalonamiento de Confianza por Niveles */}
+            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                    <span className="inline-flex items-center gap-1 font-bold text-[#1D3557] text-sm">
+                      <Award className="w-4 h-4 text-[#6B1724]" aria-hidden="true" />
+                      <span>{trustConfig.label}</span>
+                    </span>
+                    <span className="text-slate-500">· {trustConfig.subtitle}</span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    {trustConfig.summaryRule}
+                  </p>
+                  <p className="text-xs font-mono font-semibold text-[#1B4332] tabular-nums">
+                    {completedDeliveriesCount} entrega(s) cerradas con OTP ·{' '}
+                    {courier.reputationPoints ?? 0} pts reputación
+                  </p>
+                </div>
+
+                {trustConfig.nextMilestoneDeliveries !== null ? (
+                  <div className="md:w-64 space-y-1 shrink-0">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#1D3557]">
+                      <span>Progreso al siguiente nivel</span>
+                      <span className="font-mono tabular-nums">
+                        {Math.min(
+                          completedDeliveriesCount,
+                          trustConfig.nextMilestoneDeliveries,
+                        )}{' '}
+                        / {trustConfig.nextMilestoneDeliveries} pedidos
                       </span>
                     </div>
-                    <p className="text-sm font-bold text-[#1D3557] mt-1">
-                      {z.label}
-                    </p>
-                    <p className="text-[11px] text-slate-600 mt-0.5">
-                      {active ? '✓ Ruta activa en tu perfil' : 'Tocar para activar'}
-                    </p>
-                  </button>
-                );
-              })}
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden border border-slate-200">
+                      <div
+                        className="h-full bg-[#1B4332] transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (completedDeliveriesCount /
+                                trustConfig.nextMilestoneDeliveries) *
+                                100,
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <span className="text-xs font-bold text-[#1B4332] shrink-0">
+                    Rango máximo de confianza alcanzado
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 text-xs">
+                <div className="bg-[#F8FAFC] rounded-lg px-3 py-2.5 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-500 block">
+                    Tope de valor en mercancía
+                  </span>
+                  <span className="font-mono font-bold text-[#1D3557] tabular-nums">
+                    {trustConfig.maxMerchandiseValue !== null
+                      ? `Hasta ${formatCop(trustConfig.maxMerchandiseValue)}`
+                      : 'Sin tope (Alto valor)'}
+                  </span>
+                </div>
+                <div className="bg-[#F8FAFC] rounded-lg px-3 py-2.5 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-500 block">
+                    Rutas veredales
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      trustConfig.allowsVeredas
+                        ? 'text-[#1B4332]'
+                        : 'text-amber-800'
+                    }`}
+                  >
+                    {trustConfig.allowsVeredas
+                      ? 'Habilitadas'
+                      : 'Se desbloquean en Nivel 2'}
+                  </span>
+                </div>
+                <div className="bg-[#F8FAFC] rounded-lg px-3 py-2.5 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-500 block">
+                    Compras multitienda complejas
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      trustConfig.allowsMultistore
+                        ? 'text-[#1B4332]'
+                        : 'text-amber-800'
+                    }`}
+                  >
+                    {trustConfig.allowsMultistore
+                      ? 'Habilitadas'
+                      : 'Se desbloquean en Nivel 3'}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            {/* Identidad verificada y vehículos habilitados */}
+            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <h2 className="font-display text-base font-bold text-[#1D3557]">
+                Identidad y Vehículos Habilitados
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3">
+                  <span className="text-slate-500 block">Nombre completo</span>
+                  <span className="font-bold text-[#1D3557]">
+                    {courier.nombre}
+                  </span>
+                </div>
+                <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3">
+                  <span className="text-slate-500 block">Documento (Cédula)</span>
+                  <span className="font-mono font-bold text-[#1D3557]">
+                    {verifiedDocumentId}
+                  </span>
+                </div>
+                <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3">
+                  <span className="text-slate-500 block">Teléfono / WhatsApp</span>
+                  <span className="font-mono font-bold text-[#1D3557]">
+                    {courier.telefono}
+                  </span>
+                </div>
+                <div className="bg-[#F8FAFC] border border-slate-200 rounded-lg p-3">
+                  <span className="text-slate-500 block">
+                    Medios autorizados en tu perfil
+                  </span>
+                  <span className="font-semibold text-[#1B4332]">
+                    {approvedVehicles
+                      .map(
+                        (id) =>
+                          TRANSPORT_MODES.find((m) => m.id === id)?.label ?? id,
+                      )
+                      .join(', ')}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            {/* Alertas y notificaciones */}
+            <PushNotificationBar
+              role="courier"
+              permission={pushNotifications.permission}
+              enabled={pushNotifications.enabled}
+              soundEnabled={pushNotifications.soundEnabled}
+              quietHours={pushNotifications.quietHours}
+              courierInService={courier.inService}
+              feedbackMessage={pushNotifications.feedbackMessage}
+              onEnable={pushNotifications.onEnable}
+              onToggleEnabled={pushNotifications.onToggleEnabled}
+              onToggleSound={pushNotifications.onToggleSound}
+              onUpdateQuietHours={pushNotifications.onUpdateQuietHours}
+              onSendTest={pushNotifications.onSendTest}
+            />
+
+            {/* Acciones de sesión (especialmente cómodas en móvil) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={onBackToPublic}
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-sm font-semibold text-[#1D3557] min-h-[48px]"
+              >
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Volver al Portal Público</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-[#6B1724]/30 text-sm font-bold text-[#6B1724] min-h-[48px]"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+                <span>Cerrar Sesión</span>
+              </button>
             </div>
           </div>
         )}
       </div>
+
+      {/* Navegación Inferior Fija en Móvil (4 pestañas operativas) */}
+      <nav
+        aria-label="Navegación inferior del mandadero"
+        className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur border-t border-slate-200 pb-safe"
+      >
+        <div className="grid grid-cols-4 h-16">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
+                  active ? 'text-[#6B1724]' : 'text-slate-500 hover:text-[#1D3557]'
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#6B1724]"
+                  />
+                )}
+                <span className="relative">
+                  <Icon className="w-5 h-5" aria-hidden="true" />
+                  {item.badge !== undefined && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#1B4332] text-white text-[10px] font-bold flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{item.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

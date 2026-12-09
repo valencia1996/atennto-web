@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  FlaskConical,
   Search,
   Settings,
   ShieldCheck,
@@ -12,16 +13,19 @@ import { formatCop } from '../data/directory';
 import {
   exportWompiTransactionsCsv,
   getWompiKeyEnvironment,
+  isSandboxWompiTransaction,
   isValidWompiPublicKey,
   type WompiGatewayConfig,
   type WompiTransactionRecord,
 } from '../utils/wompiGateway';
+import { IS_DEV_SANDBOX } from '../config/brand';
 
 interface WompiGatewayAdminTabProps {
   config: WompiGatewayConfig;
   transactions: WompiTransactionRecord[];
   onSaveConfig: (next: WompiGatewayConfig) => void;
   onNotify?: (msg: string) => void;
+  readOnly?: boolean;
 }
 
 const FLOW_LABELS: Record<WompiTransactionRecord['tipoFlujo'], string> = {
@@ -37,6 +41,7 @@ export function WompiGatewayAdminTab({
   transactions,
   onSaveConfig,
   onNotify,
+  readOnly = false,
 }: WompiGatewayAdminTabProps) {
   const [publicKey, setPublicKey] = useState(config.wompiPublicKey);
   const [comisionPct, setComisionPct] = useState(
@@ -46,38 +51,59 @@ export function WompiGatewayAdminTab({
   const [urlRedireccion, setUrlRedireccion] = useState(config.urlRedireccion);
   const keyEnv = getWompiKeyEnvironment(config.wompiPublicKey);
 
+  const [envFilter, setEnvFilter] = useState<'ALL' | 'REAL' | 'SANDBOX'>('ALL');
   const [statusFilter, setStatusFilter] = useState<
     'ALL' | 'APPROVED' | 'DECLINED' | 'PENDING'
   >('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   const metrics = useMemo(() => {
-    let approvedCount = 0;
-    let approvedVolume = 0;
-    let totalCommission = 0;
+    let realApprovedCount = 0;
+    let realApprovedVolume = 0;
+    let realTotalCommission = 0;
+    let sandboxApprovedCount = 0;
+    let sandboxApprovedVolume = 0;
     let declinedOrPending = 0;
 
     transactions.forEach((t) => {
+      const isSandbox = isSandboxWompiTransaction(t);
       if (t.estado === 'APPROVED') {
-        approvedCount += 1;
-        approvedVolume += t.montoCop;
-        totalCommission += t.comisionTotalCop;
+        const computedComm =
+          t.comisionTotalCop > 0
+            ? t.comisionTotalCop
+            : t.tipoFlujo === 'carriel'
+              ? Math.round((t.subtotalBaseCop * config.comisionPorcentaje) / 100) +
+                config.tarifaFijaCop
+              : 0;
+        if (isSandbox) {
+          sandboxApprovedCount += 1;
+          sandboxApprovedVolume += t.montoCop;
+        } else {
+          realApprovedCount += 1;
+          realApprovedVolume += t.montoCop;
+          realTotalCommission += computedComm;
+        }
       } else {
         declinedOrPending += 1;
       }
     });
 
     return {
-      approvedCount,
-      approvedVolume,
-      totalCommission,
+      realApprovedCount,
+      realApprovedVolume,
+      realTotalCommission,
+      sandboxApprovedCount,
+      sandboxApprovedVolume,
       declinedOrPending,
     };
-  }, [transactions]);
+  }, [transactions, config.comisionPorcentaje, config.tarifaFijaCop]);
 
   const filteredTransactions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return transactions.filter((t) => {
+      const isSandbox = isSandboxWompiTransaction(t);
+      if (envFilter === 'REAL' && isSandbox) return false;
+      if (envFilter === 'SANDBOX' && !isSandbox) return false;
       if (statusFilter !== 'ALL' && t.estado !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -88,20 +114,30 @@ export function WompiGatewayAdminTab({
         t.metodoPago.toLowerCase().includes(q)
       );
     });
-  }, [transactions, statusFilter, searchQuery]);
+  }, [transactions, envFilter, statusFilter, searchQuery]);
 
   const handleSubmitConfig = (e: FormEvent) => {
     e.preventDefault();
     const cleanKey = publicKey.trim();
     if (/^prv_/i.test(cleanKey)) {
       onNotify?.(
-        'Seguridad: NUNCA ingreses una llave privada (prv_...) en el navegador. Usa únicamente la llave pública (pub_prod_... o pub_test_...).',
+        IS_DEV_SANDBOX
+          ? 'Seguridad: NUNCA ingreses una llave privada (prv_...) en el navegador. Usa únicamente la llave pública (pub_prod_... o pub_test_...).'
+          : 'Seguridad: NUNCA ingreses una llave privada (prv_...) en el navegador. Usa únicamente la llave pública de producción (pub_prod_...).',
+      );
+      return;
+    }
+    if (!IS_DEV_SANDBOX && /^pub_test_/i.test(cleanKey)) {
+      onNotify?.(
+        'En entorno de producción no se permiten llaves de prueba (pub_test_...). Ingresa tu llave pública oficial pub_prod_....',
       );
       return;
     }
     if (!isValidWompiPublicKey(cleanKey)) {
       onNotify?.(
-        'Ingresa una llave pública válida de Wompi (formato pub_prod_... o pub_test_...).',
+        IS_DEV_SANDBOX
+          ? 'Ingresa una llave pública válida de Wompi (formato pub_prod_... o pub_test_...).'
+          : 'Ingresa una llave pública válida de producción de Wompi (formato pub_prod_...).',
       );
       return;
     }
@@ -146,13 +182,17 @@ export function WompiGatewayAdminTab({
             <p className="text-xs font-semibold text-[#6B1724]">
               Pasarela de Pagos Digitales · Wompi Bancolombia (COP)
             </p>
-            <h2 className="font-display text-xl font-bold text-[#1D3557]">
-              💳 Gestión de Pasarela y Transacciones
+            <h2 className="font-display text-xl font-bold text-[#1D3557] inline-flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-[#6B1724]" aria-hidden="true" />
+              <span>Gestión de Pasarela y Transacciones</span>
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
               Configura tu llave pública oficial de Wompi (VITE_WOMPI_PUBLIC_KEY
-              · pub_prod_... o pub_test_...) y audita los cobros del Carriel
-              Montañero, membresías comerciales y recargas de mandaderos.
+              {IS_DEV_SANDBOX
+                ? ' · pub_prod_... o pub_test_...'
+                : ' · pub_prod_...'}
+              ) y audita los cobros del Carriel Montañero, membresías
+              comerciales y recargas de mandaderos.
             </p>
           </div>
 
@@ -185,14 +225,18 @@ export function WompiGatewayAdminTab({
               htmlFor="wompi-pub-key"
               className="block text-xs font-bold text-[#1D3557]"
             >
-              Llave Pública Wompi (pub_prod_... o pub_test_... · nunca prv_...)
+              {IS_DEV_SANDBOX
+                ? 'Llave Pública Wompi (pub_prod_... o pub_test_... · nunca prv_...)'
+                : 'Llave Pública Wompi de Producción (pub_prod_... · nunca prv_...)'}
             </label>
             <input
               id="wompi-pub-key"
               type="text"
               value={publicKey}
               onChange={(e) => setPublicKey(e.target.value)}
-              placeholder="pub_prod_... o pub_test_..."
+              placeholder={
+                IS_DEV_SANDBOX ? 'pub_prod_... o pub_test_...' : 'pub_prod_...'
+              }
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono bg-white"
             />
           </div>
@@ -254,51 +298,55 @@ export function WompiGatewayAdminTab({
           <div className="md:col-span-2 flex items-end justify-end">
             <button
               type="submit"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#152843] text-white text-xs sm:text-sm font-bold transition-colors min-h-[44px]"
+              disabled={readOnly}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#152843] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold transition-colors min-h-[44px]"
             >
               <Settings className="w-4 h-4" aria-hidden="true" />
-              <span>Guardar Configuración Wompi</span>
+              <span>
+                {readOnly ? 'Modo Solo Lectura' : 'Guardar Configuración Wompi'}
+              </span>
             </button>
           </div>
         </form>
       </div>
 
-      {/* KPIs Financieros */}
+      {/* KPIs Financieros: Separación estricta Producción Real vs Pruebas/Sandbox */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+        <div className="bg-white border border-emerald-200 rounded-xl p-4 space-y-1">
           <p className="text-xs font-semibold text-[#1B4332]">
-            Volumen Aprobado Wompi
+            Volumen Real (Producción)
           </p>
           <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
-            {formatCop(metrics.approvedVolume)}
+            {formatCop(metrics.realApprovedVolume)}
           </p>
           <p className="text-[11px] text-slate-500">
-            Pagos confirmados en línea (COP)
+            {metrics.realApprovedCount} pago(s) confirmado(s) reales
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
           <p className="text-xs font-semibold text-[#6B1724]">
-            Comisiones Calculadas
+            Comisiones Reales Calculadas
           </p>
           <p className="font-mono text-2xl font-bold text-[#6B1724] tabular-nums">
-            {formatCop(metrics.totalCommission)}
+            {formatCop(metrics.realTotalCommission)}
           </p>
           <p className="text-[11px] text-slate-500">
-            {config.comisionPorcentaje}% sobre subtotal +{' '}
+            Carriel: {config.comisionPorcentaje}% subtotal +{' '}
             {formatCop(config.tarifaFijaCop)} fija
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
-          <p className="text-xs font-semibold text-[#1D3557]">
-            Transacciones Aprobadas
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-1">
+          <p className="text-xs font-semibold text-[#1D3557] inline-flex items-center gap-1.5">
+            <FlaskConical className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+            <span>Volumen Pruebas / Sandbox</span>
           </p>
-          <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
-            {metrics.approvedCount}
+          <p className="font-mono text-2xl font-bold text-slate-700 tabular-nums">
+            {formatCop(metrics.sandboxApprovedVolume)}
           </p>
           <p className="text-[11px] text-slate-500">
-            Carriel, membresías y cupo mandaderos
+            {metrics.sandboxApprovedCount} movimiento(s) excluidos del ingreso real
           </p>
         </div>
 
@@ -321,7 +369,30 @@ export function WompiGatewayAdminTab({
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
-                { id: 'ALL', label: `Todas (${transactions.length})` },
+                { id: 'ALL', label: 'Entorno: Todos' },
+                { id: 'REAL', label: 'Solo Real' },
+                { id: 'SANDBOX', label: 'Solo Sandbox' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setEnvFilter(btn.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  envFilter === btn.id
+                    ? 'bg-[#1D3557] text-white border-[#1D3557]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+
+            <span className="h-5 w-px bg-slate-200 hidden sm:inline-block" aria-hidden="true" />
+
+            {(
+              [
+                { id: 'ALL', label: `Estados (${transactions.length})` },
                 { id: 'APPROVED', label: 'Aprobadas' },
                 { id: 'DECLINED', label: 'Rechazadas' },
                 { id: 'PENDING', label: 'Pendientes' },
@@ -363,7 +434,7 @@ export function WompiGatewayAdminTab({
               className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap min-h-[40px]"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>📊 Exportar Reporte de Ventas y Comisiones (CSV/Excel)</span>
+              <span>Exportar Reporte CSV</span>
             </button>
           </div>
         </div>
@@ -384,79 +455,149 @@ export function WompiGatewayAdminTab({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="bg-[#F8F9FA] border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
-                  <th className="py-3 px-4 font-bold">ID / Referencia</th>
-                  <th className="py-3 px-4 font-bold">Fecha</th>
-                  <th className="py-3 px-4 font-bold">Concepto</th>
-                  <th className="py-3 px-4 font-bold">Medio</th>
-                  <th className="py-3 px-4 font-bold text-right">Monto</th>
-                  <th className="py-3 px-4 font-bold text-right">Comisión</th>
-                  <th className="py-3 px-4 font-bold text-center">Estado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredTransactions.map((tx) => {
-                  const isApproved = tx.estado === 'APPROVED';
-                  const isDeclined = tx.estado === 'DECLINED' || tx.estado === 'ERROR';
-                  return (
-                    <tr key={tx.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 align-top">
-                        <p className="font-mono font-bold text-[#1D3557]">
+          <>
+            {/* Vista en tarjetas para móvil (< 768px) */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {filteredTransactions.map((tx) => {
+                const isApproved = tx.estado === 'APPROVED';
+                const isDeclined =
+                  tx.estado === 'DECLINED' || tx.estado === 'ERROR';
+                return (
+                  <article key={tx.id} className="p-4 space-y-2.5 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-bold text-[#1D3557] truncate">
                           {tx.id}
                         </p>
-                        <p className="font-mono text-[11px] text-slate-500">
+                        <p className="font-mono text-[11px] text-slate-500 truncate">
                           {tx.reference}
                         </p>
-                      </td>
-                      <td className="py-3 px-4 align-top whitespace-nowrap text-slate-600 text-xs">
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border shrink-0 ${
+                          isApproved
+                            ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                            : isDeclined
+                              ? 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
+                              : 'bg-amber-50 text-amber-800 border-amber-300'
+                        }`}
+                      >
+                        {isApproved ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{tx.estado}</span>
+                      </span>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-semibold text-[#0F172A]">
+                        {tx.concepto}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {FLOW_LABELS[tx.tipoFlujo]} · {tx.metodoPago} ·{' '}
                         {tx.fechaTexto}
-                      </td>
-                      <td className="py-3 px-4 align-top">
-                        <p className="font-semibold text-[#1A1D20]">
-                          {tx.concepto}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
+                      <div>
+                        <p className="text-[11px] text-slate-500">Monto</p>
+                        <p className="font-mono font-bold text-[#1D3557] tabular-nums">
+                          {formatCop(tx.montoCop)}
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          {FLOW_LABELS[tx.tipoFlujo]} · Producción
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] text-slate-500">Comisión</p>
+                        <p className="font-mono font-semibold text-[#6B1724] tabular-nums">
+                          {tx.comisionTotalCop > 0
+                            ? formatCop(tx.comisionTotalCop)
+                            : '—'}
                         </p>
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
-                        {tx.metodoPago}
-                      </td>
-                      <td className="py-3 px-4 align-top text-right font-mono font-bold text-[#1D3557] tabular-nums whitespace-nowrap">
-                        {formatCop(tx.montoCop)}
-                      </td>
-                      <td className="py-3 px-4 align-top text-right font-mono text-xs text-[#6B1724] tabular-nums whitespace-nowrap">
-                        {tx.comisionTotalCop > 0
-                          ? formatCop(tx.comisionTotalCop)
-                          : '—'}
-                      </td>
-                      <td className="py-3 px-4 align-top text-center whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                            isApproved
-                              ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
-                              : isDeclined
-                                ? 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
-                                : 'bg-amber-50 text-amber-800 border-amber-300'
-                          }`}
-                        >
-                          {isApproved ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          ) : (
-                            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          )}
-                          <span>{tx.estado}</span>
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {/* Vista en tabla para tablet/escritorio (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
+                    <th className="py-3 px-4 font-bold">ID / Referencia</th>
+                    <th className="py-3 px-4 font-bold">Fecha</th>
+                    <th className="py-3 px-4 font-bold">Concepto</th>
+                    <th className="py-3 px-4 font-bold">Medio</th>
+                    <th className="py-3 px-4 font-bold text-right">Monto</th>
+                    <th className="py-3 px-4 font-bold text-right">Comisión</th>
+                    <th className="py-3 px-4 font-bold text-center">Estado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredTransactions.map((tx) => {
+                    const isApproved = tx.estado === 'APPROVED';
+                    const isDeclined =
+                      tx.estado === 'DECLINED' || tx.estado === 'ERROR';
+                    return (
+                      <tr key={tx.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 align-top">
+                          <p className="font-mono font-bold text-[#1D3557]">
+                            {tx.id}
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {tx.reference}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap text-slate-600 text-xs">
+                          {tx.fechaTexto}
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <p className="font-semibold text-[#0F172A]">
+                            {tx.concepto}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {FLOW_LABELS[tx.tipoFlujo]} · Producción
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                          {tx.metodoPago}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right font-mono font-bold text-[#1D3557] tabular-nums whitespace-nowrap">
+                          {formatCop(tx.montoCop)}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right font-mono text-xs text-[#6B1724] tabular-nums whitespace-nowrap">
+                          {tx.comisionTotalCop > 0
+                            ? formatCop(tx.comisionTotalCop)
+                            : '—'}
+                        </td>
+                        <td className="py-3 px-4 align-top text-center whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
+                              isApproved
+                                ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                                : isDeclined
+                                  ? 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
+                                  : 'bg-amber-50 text-amber-800 border-amber-300'
+                            }`}
+                          >
+                            {isApproved ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{tx.estado}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

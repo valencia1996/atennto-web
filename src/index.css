@@ -6,10 +6,14 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --font-coco-brand: "Rye", "Fraunces", Georgia, serif;
 
+  --color-canvas: #FFFFFF;
+  --color-surface: #F8FAFC;
+  --color-ink: #0F172A;
   --color-vinotinto: #6B1724;
   --color-vinotinto-dark: #58121D;
   --color-bosque: #1B4332;
   --color-bosque-light: #2D6A4F;
+  --color-verified: #059669;
   --color-azul-tech: #1D3557;
   --color-azul-tech-light: #457B9D;
 }
@@ -18,13 +22,38 @@
   html,
   body {
     font-family: var(--font-sans);
+    color: var(--color-ink);
+    background-color: var(--color-canvas);
     scroll-padding-top: 5rem;
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100%;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Evita zoom automático molesto de iOS Safari al enfocar campos en móvil */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 

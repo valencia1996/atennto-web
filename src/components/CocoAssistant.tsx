@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, type FormEvent } from 'react';
-import { X, Send, RotateCcw, MessageSquare } from 'lucide-react';
+import { X, Send, RotateCcw } from 'lucide-react';
 import {
   COCO_AVATARS,
   COCO_CISNEROS_SCENE,
@@ -182,14 +182,15 @@ export function CocoAssistant({
   return (
     <>
       {showFloatingButton && (
-        <div className="fixed bottom-4 right-3 sm:bottom-6 sm:right-6 z-20 flex items-center gap-1 max-w-[calc(100vw-1.5rem)]">
+        <div className="hidden lg:flex fixed bottom-6 right-6 z-40 items-center gap-1.5">
           <button
             type="button"
             onClick={() => onOpenChange(true)}
-            aria-label="Abrir chat con COCO — El Sobrino Piloso de ATENNTO"
-            className="inline-flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-full bg-[#6B1724] hover:bg-[#58121D] text-white shadow-lg border border-white/20 transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724]"
+            aria-label="Abrir chat con COCO — Guía Local de ATENNTO"
+            title="Pregúntale a COCO · Guía Local"
+            className="group relative inline-flex items-center justify-center w-14 h-14 rounded-full bg-[#6B1724] hover:bg-[#58121D] text-white shadow-xl border-2 border-white transition-transform duration-150 hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724]"
           >
-            <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-white/40 bg-[#F8F9FA] shrink-0">
+            <span className="w-11 h-11 rounded-full overflow-hidden bg-[#F8F9FA]">
               <ResilientImage
                 src={COCO_AVATARS.amable.src}
                 alt={COCO_AVATARS.amable.alt}
@@ -197,34 +198,26 @@ export function CocoAssistant({
                 fallbackLabel="COCO"
               />
             </span>
-            <span className="text-left leading-tight">
-              <span className="block font-display text-xs sm:text-sm font-bold whitespace-nowrap">
-                COCO · Guía Local
-              </span>
-              <span className="hidden sm:block text-[11px] text-rose-100 whitespace-nowrap">
-                El Sobrino Piloso de ATENNTO
-              </span>
-            </span>
-            <MessageSquare
-              className="w-4 h-4 text-rose-100 shrink-0 sm:hidden"
+            <span
               aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#059669] ring-2 ring-white"
             />
           </button>
           <button
             type="button"
             onClick={() => setFabMinimized(true)}
             aria-label="Ocultar botón flotante de COCO"
-            title="Minimizar botón flotante"
-            className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-white/95 hover:bg-rose-50 text-[#6B1724] border border-slate-200 shadow-md transition-colors shrink-0"
+            title="Ocultar acceso flotante de COCO"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-white/95 hover:bg-rose-50 text-slate-500 hover:text-[#6B1724] border border-slate-200 shadow-sm transition-colors shrink-0"
           >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            <X className="w-3 h-3" aria-hidden="true" />
           </button>
         </div>
       )}
 
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px]"
           onClick={() => onOpenChange(false)}
           role="presentation"
         >
@@ -233,7 +226,7 @@ export function CocoAssistant({
             aria-modal="true"
             aria-labelledby="coco-modal-title"
             onClick={(e) => e.stopPropagation()}
-            className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-6 sm:right-6 z-50 w-auto sm:w-[420px] max-h-[82dvh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-6 sm:right-6 z-[60] w-auto sm:w-[420px] max-h-[82dvh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
           >
             <div className="shrink-0 bg-[#6B1724] text-white px-4 py-3.5 flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">

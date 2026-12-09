@@ -9,7 +9,8 @@ import {
   Shuffle,
   Megaphone,
   ChevronDown,
-  Sparkles,
+  Calendar,
+  Store,
 } from 'lucide-react';
 import {
   DIRECTORY_TAGS,
@@ -59,25 +60,25 @@ interface CompactTierStyle {
 const COMPACT_TIER_STYLES: Record<BusinessPlan, CompactTierStyle> = {
   vecino: {
     cardClass:
-      'bg-[#FFFDFC] border border-slate-200 border-l-[5px] border-l-[#6B1724] hover:border-[#6B1724]/60 hover:shadow-sm',
+      'bg-white border border-slate-200 hover:border-[#6B1724]/45 hover:shadow-sm',
     pinClass: 'text-[#6B1724]',
     phoneClass: 'text-[#6B1724]',
   },
   parcero: {
     cardClass:
-      'bg-white border border-slate-200 border-l-[5px] border-l-[#1B4332] hover:border-[#1B4332]/60 hover:shadow-sm',
-    pinClass: 'text-[#2D6A4F]',
+      'bg-white border border-emerald-200/90 hover:border-[#059669]/60 hover:shadow-sm',
+    pinClass: 'text-[#059669]',
     phoneClass: 'text-[#1B4332]',
   },
   socio: {
     cardClass:
-      'bg-white border border-slate-200 border-l-[5px] border-l-[#1D3557] hover:border-[#457B9D]/70 hover:shadow-sm',
+      'bg-white border border-[#1D3557]/25 hover:border-[#1D3557]/60 hover:shadow-sm',
     pinClass: 'text-[#457B9D]',
     phoneClass: 'text-[#1D3557]',
   },
   padrino: {
     cardClass:
-      'bg-white border border-amber-100 ring-2 ring-amber-200 shadow-[0_8px_24px_-8px_rgba(29,53,87,0.18)] hover:ring-amber-300 hover:shadow-[0_12px_28px_-8px_rgba(29,53,87,0.24)]',
+      'bg-white border border-amber-300/90 shadow-[0_6px_20px_-8px_rgba(29,53,87,0.16)] hover:border-amber-400 hover:shadow-[0_10px_24px_-8px_rgba(29,53,87,0.22)]',
     pinClass: 'text-[#457B9D]',
     phoneClass: 'text-[#1D3557]',
   },
@@ -123,14 +124,14 @@ export function DirectorySection({
   return (
     <section
       id="directorio"
-      className="bg-[#F8F9FA] py-12 sm:py-16 border-b border-slate-200/80"
+      className="bg-[#F8FAFC] py-10 sm:py-16 border-b border-slate-200/80"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
         {/* Espacio Destacado ATENNTO (Socio & Padrino) */}
         {featuredAds.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#1D3557]">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#0F172A]">
                 <Megaphone
                   className="w-4 h-4 text-[#6B1724] shrink-0"
                   aria-hidden="true"
@@ -149,10 +150,10 @@ export function DirectorySection({
                     key={`ad-${ad.id}`}
                     type="button"
                     onClick={() => onEnterLocal(ad.id)}
-                    className={`w-full text-left rounded-xl overflow-hidden flex items-center gap-3.5 p-2.5 sm:p-3 transition-shadow cursor-pointer ${
+                    className={`w-full text-left rounded-xl overflow-hidden flex items-center gap-3.5 p-3 transition-all cursor-pointer ${
                       isPadrino
-                        ? 'bg-white border border-amber-100 ring-2 ring-amber-200 shadow-[0_8px_22px_-6px_rgba(29,53,87,0.16)]'
-                        : 'bg-[#F8F9FA] border border-slate-200 border-l-4 border-l-[#1D3557]'
+                        ? 'bg-white border border-amber-300/90 shadow-[0_6px_18px_-6px_rgba(29,53,87,0.14)] hover:border-amber-400'
+                        : 'bg-[#F8FAFC] border border-slate-200 hover:border-[#1D3557]/50'
                     }`}
                   >
                     <div className="w-20 h-20 rounded-lg shrink-0 bg-slate-200 overflow-hidden">
@@ -164,13 +165,13 @@ export function DirectorySection({
                       />
                     </div>
                     <div className="flex-1 min-w-0 space-y-1">
-                      <p className="text-[11px] font-bold text-[#1D3557] truncate">
+                      <p className="text-[11px] font-semibold text-[#1D3557] truncate">
                         {isPadrino
                           ? 'Padrino Comunitario · 15% Social'
                           : 'Socio · Venta directa'}{' '}
                         · {ad.sector}
                       </p>
-                      <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1D20] truncate">
+                      <h3 className="font-display text-sm sm:text-base font-bold text-[#0F172A] truncate">
                         {ad.nombre}
                       </h3>
                       <MerchantKybSeal business={ad} variant="compact" />
@@ -208,7 +209,7 @@ export function DirectorySection({
             <p className="text-xs font-semibold text-[#6B1724]">
               Directorio de Cisneros
             </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#1D3557] text-balance">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A] text-balance">
               Locales y servicios cerca de ti
             </h2>
           </div>
@@ -218,7 +219,7 @@ export function DirectorySection({
               <button
                 type="button"
                 onClick={onOpenDashboard}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[40px]"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[40px]"
               >
                 <LayoutDashboard className="w-4 h-4" aria-hidden="true" />
                 <span>Mi Panel</span>
@@ -229,13 +230,13 @@ export function DirectorySection({
               type="button"
               onClick={onRotateParceros}
               title="Rotación equitativa automática dentro de cada plan"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-medium text-[#1D3557] hover:bg-slate-50 transition-colors min-h-[40px]"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-medium text-[#1D3557] hover:bg-slate-50 transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[40px]"
             >
               <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Rotar posiciones</span>
             </button>
 
-            <span className="tabular-nums font-medium text-[#1D3557]">
+            <span className="tabular-nums font-semibold text-[#0F172A]">
               {businesses.length}{' '}
               {businesses.length === 1 ? 'local' : 'locales'}
             </span>
@@ -244,7 +245,7 @@ export function DirectorySection({
               <button
                 type="button"
                 onClick={onResetFilters}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-[#6B1724] hover:bg-slate-50 transition-colors min-h-[36px]"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-[#6B1724] hover:bg-rose-50/60 transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[40px]"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Limpiar</span>
@@ -253,18 +254,21 @@ export function DirectorySection({
           </div>
         </div>
 
+        {/* Barra de filtros en 1 sola fila con scroll horizontal suave para etiquetas */}
         <div
-          aria-label="Filtros por etiquetas y categoría"
-          className="flex flex-wrap items-center gap-2 pb-1"
+          aria-label="Filtros por categoría y etiquetas"
+          className="flex flex-col sm:flex-row sm:items-center gap-2.5"
         >
           {categories.length > 0 && (
             <select
               aria-label="Filtrar por categoría"
               value={selectedCategoria}
               onChange={(e) => onSelectCategoria(e.target.value)}
-              className="px-3 py-2 rounded-lg text-xs sm:text-sm font-medium bg-white text-[#1D3557] border border-slate-300 hover:border-[#1D3557]/60 focus:outline-none focus:border-[#1D3557] min-h-[40px] max-w-full sm:max-w-[260px]"
+              className="w-full sm:w-auto sm:max-w-[240px] shrink-0 px-3 py-2.5 rounded-lg text-xs sm:text-sm font-medium bg-white text-[#0F172A] border border-slate-300 hover:border-[#1D3557]/60 focus:outline-none focus:border-[#1D3557] min-h-[44px] sm:min-h-[40px]"
             >
-              <option value="Todas">Todas las categorías ({categories.length})</option>
+              <option value="Todas">
+                Todas las categorías ({categories.length})
+              </option>
               {categories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
@@ -273,62 +277,97 @@ export function DirectorySection({
             </select>
           )}
 
-          <button
-            type="button"
-            onClick={() => onSelectTag('Todos')}
-            className={`px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap min-h-[40px] ${
-              selectedTag === 'Todos'
-                ? 'bg-[#1D3557] text-white'
-                : 'bg-white text-slate-700 border border-slate-200 hover:border-[#1D3557]/50 hover:text-[#1D3557]'
-            }`}
-          >
-            Todas las etiquetas
-          </button>
-
-          {availableTags.map((tag) => {
-            const active = selectedTag === tag;
-            const isTodayTag = todayTags.includes(tag);
-            return (
+          <div className="relative flex-1 min-w-0">
+            <div className="flex flex-nowrap items-center gap-2 overflow-x-auto no-scrollbar pr-12 py-0.5">
               <button
-                key={tag}
                 type="button"
-                onClick={() => onSelectTag(active ? 'Todos' : tag)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap min-h-[40px] ${
-                  active
-                    ? 'bg-[#6B1724] text-white'
-                    : isTodayTag
-                      ? 'bg-rose-50/70 text-[#6B1724] border border-[#6B1724]/40 hover:bg-rose-50'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:border-[#6B1724]/50 hover:text-[#6B1724]'
+                onClick={() => onSelectTag('Todos')}
+                className={`px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[40px] ${
+                  selectedTag === 'Todos'
+                    ? 'bg-[#1D3557] text-white'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:border-[#1D3557]/50 hover:text-[#1D3557]'
                 }`}
               >
-                {isTodayTag && (
-                  <Sparkles
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      active ? 'text-amber-200' : 'text-[#6B1724]'
-                    }`}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{tag}</span>
+                Todas las etiquetas
               </button>
-            );
-          })}
+
+              {availableTags.map((tag) => {
+                const active = selectedTag === tag;
+                const isTodayTag = todayTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => onSelectTag(active ? 'Todos' : tag)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[40px] ${
+                      active
+                        ? 'bg-[#6B1724] text-white'
+                        : isTodayTag
+                          ? 'bg-rose-50/80 text-[#6B1724] border border-[#6B1724]/35 hover:bg-rose-50'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:border-[#6B1724]/50 hover:text-[#6B1724]'
+                    }`}
+                  >
+                    {isTodayTag && (
+                      <Calendar
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          active ? 'text-rose-200' : 'text-[#6B1724]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{tag}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-12 bg-gradient-to-l from-[#F8FAFC] via-[#F8FAFC]/85 to-transparent"
+            />
+          </div>
         </div>
 
         {businesses.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-4">
-            <h3 className="font-display text-lg font-bold text-[#1D3557]">
-              Sin resultados para estos filtros
-            </h3>
+            <div className="w-11 h-11 rounded-xl bg-slate-100 text-[#1D3557] inline-flex items-center justify-center mx-auto">
+              <Store className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1 max-w-md mx-auto">
+              <h3 className="font-display text-lg font-bold text-[#0F172A]">
+                {hasActiveFilters
+                  ? 'Sin resultados para estos filtros'
+                  : 'Aún no hay comercios publicados en Cisneros'}
+              </h3>
+              <p className="text-sm text-slate-600">
+                {hasActiveFilters
+                  ? 'Prueba con otra búsqueda, cambia de sector o limpia los filtros activos.'
+                  : 'Registra tu local gratis para aparecer en el directorio y en el mapa interactivo de Cisneros.'}
+              </p>
+            </div>
             <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={onResetFilters}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D3557] text-white text-sm font-semibold hover:bg-[#162944] transition-colors min-h-[44px]"
-              >
-                <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                <span>Ver todos</span>
-              </button>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={onResetFilters}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1D3557] text-white text-sm font-semibold hover:bg-[#162944] transition-colors min-h-[44px]"
+                >
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                  <span>Limpiar filtros</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={currentOwner ? onOpenDashboard : onOpenOnboarding}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#6B1724] text-white text-sm font-semibold hover:bg-[#58121D] transition-colors min-h-[44px]"
+                >
+                  <Users className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {currentOwner
+                      ? 'Gestionar mi local'
+                      : 'Registrar mi comercio gratis'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -346,7 +385,7 @@ export function DirectorySection({
             </div>
           </div>
         ) : (
-          /* Tarjetas horizontales compactas (104px - 122px de alto, 80x80px izquierda, datos centro, botón derecha) */
+          /* Tarjetas horizontales compactas con altura flexible sin recortes */
           <div className="space-y-5">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
               {visibleBusinesses.map((business) => {
@@ -368,7 +407,7 @@ export function DirectorySection({
                       type="button"
                       onClick={() => onEnterLocal(business.id)}
                       aria-label={`Entrar al local ${business.nombre}`}
-                      className="w-full text-left p-2.5 sm:p-3 flex items-center gap-3 h-[112px] sm:h-auto sm:min-h-[112px] sm:max-h-[124px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1D3557]"
+                      className="w-full text-left p-3 flex items-center gap-3 min-h-[112px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1D3557]"
                     >
                       {/* Lado izquierdo: Foto designada por el propietario */}
                       <div className="w-20 h-20 sm:w-[84px] sm:h-[84px] rounded-lg overflow-hidden shrink-0 self-center bg-slate-100 border border-slate-200/80">
@@ -380,10 +419,10 @@ export function DirectorySection({
                         />
                       </div>
 
-                      {/* Centro + Gancho superior junto al nombre */}
+                      {/* Centro + Sello de atención */}
                       <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-0.5">
-                          <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1D20] leading-snug line-clamp-1 group-hover:text-[#6B1724] transition-colors">
+                          <h3 className="font-display text-sm sm:text-base font-bold text-[#0F172A] leading-snug line-clamp-1 group-hover:text-[#6B1724] transition-colors">
                             {business.nombre}
                           </h3>
 
@@ -401,7 +440,7 @@ export function DirectorySection({
 
                           {stats.averagePct !== null && stats.stamp && (
                             <p
-                              className="text-[11px] font-extrabold leading-none tracking-tight truncate tabular-nums"
+                              className="text-[11px] font-extrabold leading-tight tracking-tight truncate tabular-nums"
                               style={{ color: stats.stamp.inkHex }}
                             >
                               {stats.averagePct}% · {stats.stamp.title}
@@ -427,7 +466,7 @@ export function DirectorySection({
                           </p>
                         </div>
 
-                        {/* Sello de caucho desgastado de COCO posicionado justo al lado del nombre */}
+                        {/* Sello de caucho desgastado de COCO */}
                         {stats.averagePct !== null && stats.stamp ? (
                           <div
                             className="shrink-0 -mr-0.5 pt-0.5 group-hover:scale-105 transition-transform"

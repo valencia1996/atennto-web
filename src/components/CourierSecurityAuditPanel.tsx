@@ -8,9 +8,12 @@ import {
   Copy,
   ExternalLink,
   FileImage,
+  Link2,
+  MessageCircle,
   Search,
   ShieldAlert,
   ShieldCheck,
+  UserPlus,
   X,
   XCircle,
 } from 'lucide-react';
@@ -21,15 +24,21 @@ import {
   computeEffectiveCourierTrustLevel,
   normalizeCourierModerationStatus,
   requiresVehicleSecurityDocs,
+  type BusinessRecord,
   type CourierDocumentCapture,
   type CourierRecord,
   type CourierTrustLevel,
   type OrderRecord,
 } from '../data/directory';
+import { CourierSecurityApplicationForm } from './CourierSecurityApplicationForm';
 
 interface CourierSecurityAuditPanelProps {
   couriers: CourierRecord[];
   orders: OrderRecord[];
+  businesses?: BusinessRecord[];
+  onCreateCourier?: (
+    courier: CourierRecord,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onApproveAndActivateCourier: (courierId: string, note?: string) => void;
   onRejectCourier: (courierId: string, note?: string) => void;
   onSuspendCourier: (courierId: string, note?: string) => void;
@@ -60,6 +69,8 @@ function isDateExpired(iso?: string): boolean {
 export function CourierSecurityAuditPanel({
   couriers,
   orders,
+  businesses = [],
+  onCreateCourier,
   onApproveAndActivateCourier,
   onRejectCourier,
   onSuspendCourier,
@@ -70,20 +81,48 @@ export function CourierSecurityAuditPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedFeedback, setCopiedFeedback] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [createCourierModalOpen, setCreateCourierModalOpen] = useState(false);
+  const [lastPrivateLinkCourier, setLastPrivateLinkCourier] = useState<{
+    nombre: string;
+    telefono?: string;
+    action: 'creado' | 'aprobado';
+  } | null>(null);
   const [lightboxDoc, setLightboxDoc] = useState<{
     courierName: string;
     label: string;
     doc: CourierDocumentCapture;
   } | null>(null);
 
+  const privateCourierAccessUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?acceso=mandadero`
+      : 'https://atennto.co/?acceso=mandadero';
+
+  const buildCourierWhatsAppInviteUrl = (nombre: string, telefono?: string) => {
+    const cleanDigits = (telefono || '').replace(/\D/g, '');
+    const waDigits =
+      cleanDigits.length >= 10
+        ? cleanDigits.startsWith('57')
+          ? cleanDigits
+          : `57${cleanDigits}`
+        : '';
+    const msg = `Hola ${nombre}, tu perfil de Mandadero en la Red Aquí Fue (ATENNTO) ya está habilitado. Ingresa desde este enlace privado con tu correo y contraseña: ${privateCourierAccessUrl}`;
+    return waDigits
+      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  };
+
   useEffect(() => {
-    if (!lightboxDoc) return;
+    if (!lightboxDoc && !createCourierModalOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setLightboxDoc(null);
+      if (event.key === 'Escape') {
+        setLightboxDoc(null);
+        setCreateCourierModalOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [lightboxDoc]);
+  }, [lightboxDoc, createCourierModalOpen]);
 
   const completedByCourier = useMemo(() => {
     const map = new Map<string, number>();
@@ -224,20 +263,75 @@ export function CourierSecurityAuditPanel({
             ))}
           </div>
 
-          <div className="relative w-full md:w-72">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar nombre, cédula o placa..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#1D3557]/20 focus:border-[#1D3557]"
-            />
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <div className="relative flex-1 md:w-72">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar nombre, cédula o placa..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#1D3557]/20 focus:border-[#1D3557]"
+              />
+            </div>
+            {onCreateCourier && (
+              <button
+                type="button"
+                onClick={() => setCreateCourierModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-bold transition-colors whitespace-nowrap min-h-[38px]"
+              >
+                <UserPlus className="w-4 h-4" aria-hidden="true" />
+                <span>Registrar mandadero</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {lastPrivateLinkCourier && (
+          <div
+            role="status"
+            className="rounded-xl bg-[#1D3557]/5 border border-[#1D3557]/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="space-y-0.5 text-xs">
+              <p className="font-bold text-[#1D3557]">
+                Enlace privado listo para {lastPrivateLinkCourier.nombre} ({lastPrivateLinkCourier.action})
+              </p>
+              <p className="text-slate-600 font-mono break-all">
+                {privateCourierAccessUrl}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  copyTextQuietly(
+                    privateCourierAccessUrl,
+                    `Enlace privado copiado para enviar a ${lastPrivateLinkCourier.nombre}.`,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-bold whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Copiar enlace privado de acceso</span>
+              </button>
+              <a
+                href={buildCourierWhatsAppInviteUrl(
+                  lastPrivateLinkCourier.nombre,
+                  lastPrivateLinkCourier.telefono,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-bold whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Enviar por WhatsApp</span>
+              </a>
+            </div>
+          </div>
+        )}
 
         {copiedFeedback && (
           <div
@@ -358,6 +452,23 @@ export function CourierSecurityAuditPanel({
 
                   {/* Controles de administración */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        copyTextQuietly(
+                          privateCourierAccessUrl,
+                          `Enlace privado de acceso copiado para ${courier.nombre} (${privateCourierAccessUrl}).`,
+                        );
+                        onNotify(
+                          `Enlace privado de acceso copiado para enviar por WhatsApp a ${courier.nombre}.`,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#1D3557]/30 bg-white hover:bg-slate-50 text-[#1D3557] text-xs font-bold transition-colors whitespace-nowrap min-h-[40px]"
+                    >
+                      <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copiar enlace privado de acceso</span>
+                    </button>
+
                     {status !== 'activo' && (
                       <button
                         type="button"
@@ -366,8 +477,13 @@ export function CourierSecurityAuditPanel({
                             courier.id,
                             reviewNotes[courier.id]?.trim() || undefined,
                           );
+                          setLastPrivateLinkCourier({
+                            nombre: courier.nombre,
+                            telefono: courier.telefono,
+                            action: 'aprobado',
+                          });
                           onNotify(
-                            `${courier.nombre} aprobado y activado en Nivel ${levelCfg.levelNumber} (${levelCfg.shortLabel}).`,
+                            `${courier.nombre} aprobado y activado en Nivel ${levelCfg.levelNumber} (${levelCfg.shortLabel}). Ya puedes copiar su enlace privado de acceso.`,
                           );
                         }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-bold transition-colors whitespace-nowrap min-h-[40px]"
@@ -707,7 +823,7 @@ export function CourierSecurityAuditPanel({
           role="dialog"
           aria-modal="true"
           aria-label={`Soporte documental: ${lightboxDoc.label}`}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70"
           onClick={() => setLightboxDoc(null)}
         >
           <div
@@ -738,6 +854,61 @@ export function CourierSecurityAuditPanel({
                 alt={`${lightboxDoc.label} de ${lightboxDoc.courierName}`}
                 referrerPolicy="no-referrer"
                 className="w-full max-h-[70vh] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal exclusivo Torre de Control para alta de Mandadero */}
+      {createCourierModalOpen && onCreateCourier && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Registrar mandadero desde Torre de Control"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-[2px]"
+          onClick={() => setCreateCourierModalOpen(false)}
+        >
+          <div
+            className="w-full sm:w-[95vw] max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 bg-[#1D3557] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-amber-200 font-semibold">
+                  Torre de Control · Alta Exclusiva Super Admin
+                </p>
+                <h3 className="font-display text-base sm:text-lg font-bold">
+                  Registrar nuevo mandadero en la red &ldquo;Aquí Fue&rdquo;
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateCourierModalOpen(false)}
+                aria-label="Cerrar formulario de registro de mandadero"
+                className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <CourierSecurityApplicationForm
+                businesses={businesses}
+                submitLabel="Crear y habilitar mandadero"
+                onSubmitApplication={async (courierRecord) => {
+                  const res = await onCreateCourier(courierRecord);
+                  if (res.ok) {
+                    setCreateCourierModalOpen(false);
+                    setLastPrivateLinkCourier({
+                      nombre: courierRecord.nombre,
+                      telefono: courierRecord.telefono,
+                      action: 'creado',
+                    });
+                    onNotify(
+                      `Mandadero "${courierRecord.nombre}" creado en Torre de Control. Copia y envía su enlace privado de acceso.`,
+                    );
+                  }
+                  return res;
+                }}
               />
             </div>
           </div>

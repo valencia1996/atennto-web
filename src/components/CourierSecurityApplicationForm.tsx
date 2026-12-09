@@ -1,4 +1,4 @@
-import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -17,14 +17,28 @@ import {
   type CourierRecord,
   type TransportModeId,
 } from '../data/directory';
+import {
+  IS_DEV_SANDBOX,
+  MIN_PASSWORD_LENGTH,
+  evaluatePasswordStrength,
+} from '../config/brand';
 
 interface CourierSecurityApplicationFormProps {
   businesses?: BusinessRecord[];
-  onSubmitApplication: (courier: CourierRecord) => {
-    ok: boolean;
-    error?: string;
-  };
+  onSubmitApplication: (
+    courier: CourierRecord,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
   submitLabel?: string;
+  formId?: string;
+  hideInternalSubmit?: boolean;
+}
+
+function getYesterdayIsoDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 
 type DocSlotKey = 'cedulaFront' | 'selfieWithCedula' | 'utilityBill';
@@ -127,6 +141,8 @@ export function CourierSecurityApplicationForm({
   businesses = [],
   onSubmitApplication,
   submitLabel = 'Enviar postulación para auditoría de seguridad',
+  formId,
+  hideInternalSubmit = false,
 }: CourierSecurityApplicationFormProps) {
   const datalistId = useId();
   const [error, setError] = useState<string | null>(null);
@@ -205,7 +221,15 @@ export function CourierSecurityApplicationForm({
     event.target.value = '';
   };
 
+  // Si se edita nombre o cédula antes de enviar, invalidar cualquier documento simulado previo
+  useEffect(() => {
+    setCedulaFrontPhoto((prev) => (prev?.simulated ? null : prev));
+    setSelfieWithCedulaPhoto((prev) => (prev?.simulated ? null : prev));
+    setUtilityBillPhoto((prev) => (prev?.simulated ? null : prev));
+  }, [nombre, cedula]);
+
   const handleSimulateCapture = (slot: DocSlotKey) => {
+    if (!IS_DEV_SANDBOX) return;
     const fileName =
       slot === 'cedulaFront'
         ? `cedula_frontal_${cedula.replace(/\D/g, '') || 'aspirante'}.svg`
@@ -225,7 +249,7 @@ export function CourierSecurityApplicationForm({
     });
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -238,14 +262,21 @@ export function CourierSecurityApplicationForm({
     }
 
     const cedulaDigits = cedula.replace(/\D/g, '');
-    if (cedulaDigits.length < 6 || cedulaDigits.length > 12) {
-      setError('Ingresa un número de Cédula de Ciudadanía válido (6 a 12 dígitos).');
+    if (cedulaDigits.length < 6 || cedulaDigits.length > 10) {
+      setError('Ingresa un número de Cédula de Ciudadanía válido (6 a 10 dígitos).');
       return;
     }
 
+    const yesterdayIso = getYesterdayIsoDate();
     if (!cedulaIssueDate) {
       setError(
         'Ingresa la Fecha de Expedición de tu cédula (filtro obligatorio contra cédulas clonadas).',
+      );
+      return;
+    }
+    if (cedulaIssueDate > yesterdayIso) {
+      setError(
+        'La fecha de expedición de la cédula debe ser anterior al día de hoy.',
       );
       return;
     }
@@ -265,8 +296,10 @@ export function CourierSecurityApplicationForm({
       return;
     }
 
-    if (password.trim().length < 4) {
-      setError('Crea una contraseña de al menos 4 caracteres.');
+    if (password.trim().length < MIN_PASSWORD_LENGTH) {
+      setError(
+        `Crea una contraseña de al menos ${MIN_PASSWORD_LENGTH} caracteres.`,
+      );
       return;
     }
 
@@ -283,9 +316,17 @@ export function CourierSecurityApplicationForm({
     }
 
     if (needsMotorizedDocs) {
-      if (placa.trim().length < 5) {
+      const normalizedPlate = placa.trim().toUpperCase();
+      const isTwoOrThreeWheeler =
+        transportMode === 'moto' || transportMode === 'motocarro';
+      const platePattern = isTwoOrThreeWheeler
+        ? /^[A-Z]{3}-?\d{2}[A-Z]$/
+        : /^[A-Z]{3}-?\d{3}$/;
+      if (!platePattern.test(normalizedPlate)) {
         setError(
-          'Para moto, motocarro o campero debes ingresar la placa del vehículo.',
+          isTwoOrThreeWheeler
+            ? 'Ingresa una placa válida de moto o motocarro (formato ABC-12F).'
+            : 'Ingresa una placa válida de campero o vehículo (formato ABC-123).',
         );
         return;
       }
@@ -318,7 +359,7 @@ export function CourierSecurityApplicationForm({
       return;
     }
 
-    const res = onSubmitApplication({
+    const res = await onSubmitApplication({
       id: `courier-${Date.now()}`,
       nombre: trimmedName,
       telefono: telefono.trim(),
@@ -380,7 +421,7 @@ export function CourierSecurityApplicationForm({
   ];
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+    <form id={formId} onSubmit={handleSubmit} className="space-y-5" noValidate>
       <div className="rounded-xl bg-[#FAF6F0] border border-[#8C4A27]/25 px-4 py-3 text-xs text-slate-700 space-y-1">
         <p className="font-bold text-[#1D3557] inline-flex items-center gap-1.5">
           <ShieldCheck className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
@@ -429,8 +470,9 @@ export function CourierSecurityApplicationForm({
             <input
               type="text"
               inputMode="numeric"
+              maxLength={10}
               value={cedula}
-              onChange={(e) => setCedula(e.target.value.replace(/[^\d.\s-]/g, ''))}
+              onChange={(e) => setCedula(e.target.value.replace(/\D/g, '').slice(0, 10))}
               placeholder="Ej. 1036942815"
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D3557]/25 focus:border-[#1D3557]"
             />
@@ -444,7 +486,7 @@ export function CourierSecurityApplicationForm({
               type="date"
               value={cedulaIssueDate}
               onChange={(e) => setCedulaIssueDate(e.target.value)}
-              max={new Date().toISOString().slice(0, 10)}
+              max={getYesterdayIsoDate()}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D3557]/25 focus:border-[#1D3557]"
             />
           </div>
@@ -490,15 +532,34 @@ export function CourierSecurityApplicationForm({
 
           <div className="space-y-1">
             <label className="block text-xs font-semibold text-[#1D3557]">
-              Contraseña *
+              Contraseña * (mínimo {MIN_PASSWORD_LENGTH} caracteres)
             </label>
             <input
               type="password"
+              required
+              minLength={MIN_PASSWORD_LENGTH}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Mínimo 4 caracteres"
+              placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1D3557]/25 focus:border-[#1D3557]"
             />
+            {password.length > 0 && (() => {
+              const st = evaluatePasswordStrength(password);
+              return (
+                <div className="space-y-1 pt-0.5">
+                  <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-200 ${st.barClass}`}
+                      style={{ width: `${(st.score / 3) * 100}%` }}
+                    />
+                  </div>
+                  <p className={`text-[11px] font-medium ${st.textClass}`}>
+                    {st.label}
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </fieldset>
@@ -617,8 +678,12 @@ export function CourierSecurityApplicationForm({
                   type="text"
                   value={placa}
                   onChange={(e) => setPlaca(e.target.value.toUpperCase())}
-                  placeholder="Ej. ABC-12F"
-                  maxLength={10}
+                  placeholder={
+                    transportMode === 'moto' || transportMode === 'motocarro'
+                      ? 'Ej. ABC-12F'
+                      : 'Ej. ABC-123'
+                  }
+                  maxLength={7}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-mono font-bold uppercase tabular-nums"
                 />
               </div>
@@ -737,14 +802,16 @@ export function CourierSecurityApplicationForm({
                       className="sr-only"
                     />
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => handleSimulateCapture(slot.key)}
-                    className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 text-[11px] font-semibold text-slate-600 hover:text-[#1D3557] hover:border-[#1D3557]/40 transition-colors"
-                  >
-                    <Sparkles className="w-3 h-3" aria-hidden="true" />
-                    <span>Simular captura</span>
-                  </button>
+                  {IS_DEV_SANDBOX && (
+                    <button
+                      type="button"
+                      onClick={() => handleSimulateCapture(slot.key)}
+                      className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 text-[11px] font-semibold text-slate-600 hover:text-[#1D3557] hover:border-[#1D3557]/40 transition-colors"
+                    >
+                      <Sparkles className="w-3 h-3" aria-hidden="true" />
+                      <span>Simular captura</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -772,8 +839,9 @@ export function CourierSecurityApplicationForm({
             className="mt-0.5 h-4 w-4 rounded border-slate-400 text-[#6B1724] focus:ring-[#6B1724] shrink-0"
           />
           <span className="text-xs text-slate-700 leading-relaxed">
-            Declaro bajo juramento que mis documentos y SOAT están vigentes, y
-            acepto los{' '}
+            {needsMotorizedDocs
+              ? 'Declaro bajo juramento que mis documentos de identidad, SOAT y Técnico-Mecánica están vigentes, y acepto los '
+              : 'Declaro bajo juramento que mis documentos de identidad y domicilio son verídicos y vigentes, y acepto los '}
             <button
               type="button"
               onClick={() => window.abrirModalTerminos?.()}
@@ -786,13 +854,15 @@ export function CourierSecurityApplicationForm({
         </label>
       </div>
 
-      <button
-        type="submit"
-        className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-sm font-semibold transition-colors min-h-[46px]"
-      >
-        <FileCheck2 className="w-4 h-4" aria-hidden="true" />
-        <span>{submitLabel}</span>
-      </button>
+      {!hideInternalSubmit && (
+        <button
+          type="submit"
+          className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-sm font-semibold transition-colors min-h-[46px]"
+        >
+          <FileCheck2 className="w-4 h-4" aria-hidden="true" />
+          <span>{submitLabel}</span>
+        </button>
+      )}
     </form>
   );
 }

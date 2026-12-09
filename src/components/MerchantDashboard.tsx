@@ -227,7 +227,7 @@ export function MerchantDashboard({
     setGpsStatus(null);
     setHorario(selectedBusiness.horario || '');
     setDescripcion(selectedBusiness.descripcion);
-    setFoto(selectedBusiness.foto);
+    setFoto(selectedBusiness.foto ?? '');
     setTags(selectedBusiness.tags);
     setSaveFeedback(null);
     setFichaError(null);
@@ -373,7 +373,7 @@ export function MerchantDashboard({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-4">
-              <AtenntoLogo className="h-7 sm:h-8 w-auto shrink-0" />
+              <AtenntoLogo className="h-11 sm:h-12 w-auto shrink-0" />
               <div className="border-l border-slate-200 pl-4">
                 <p className="text-xs font-semibold text-[#1B4332]">
                   Panel Privado de Comerciante
@@ -1252,7 +1252,7 @@ export function MerchantDashboard({
       {/* "+ Registrar otro comercio" Modal con Verificación Dual KYB */}
       {showAddModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-biz-title"

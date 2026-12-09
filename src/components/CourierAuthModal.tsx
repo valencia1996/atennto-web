@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X, LogIn, UserPlus } from 'lucide-react';
+import { X, LogIn, UserPlus, FileCheck2 } from 'lucide-react';
 import type { BusinessRecord, CourierRecord } from '../data/directory';
 import { AtenntoLogo } from './AtenntoLogo';
 import { CourierSecurityApplicationForm } from './CourierSecurityApplicationForm';
@@ -8,11 +8,17 @@ interface CourierAuthModalProps {
   isOpen: boolean;
   businesses?: BusinessRecord[];
   onClose: () => void;
-  onRegisterCourier: (courier: CourierRecord) => { ok: boolean; error?: string };
+  onRegisterCourier: (
+    courier: CourierRecord,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
   onLoginCourier: (
     email: string,
     password: string,
-  ) => { ok: boolean; error?: string };
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
 }
 
 export function CourierAuthModal({
@@ -39,10 +45,10 @@ export function CourierAuthModal({
 
   if (!isOpen) return null;
 
-  const handleLoginSubmit = (e: FormEvent) => {
+  const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = onLoginCourier(loginEmail.trim(), loginPassword);
+    const res = await onLoginCourier(loginEmail.trim(), loginPassword);
     if (!res.ok) {
       setError(res.error || 'Correo o contraseña incorrectos.');
     }
@@ -53,33 +59,34 @@ export function CourierAuthModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="courier-auth-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/50 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto bg-black/50 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 w-[94vw] max-w-lg sm:max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden my-auto shadow-2xl"
+        className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 w-full sm:w-[94vw] max-w-lg sm:max-w-2xl max-h-[92dvh] sm:max-h-[88dvh] flex flex-col overflow-hidden sm:my-auto shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <header className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+        <div className="sm:hidden w-10 h-1 bg-slate-300 rounded-full mx-auto mt-2.5 shrink-0" aria-hidden="true" />
+        <header className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3.5 sm:px-6 sm:py-5">
           <div className="space-y-1 min-w-0">
-            <AtenntoLogo className="h-7 w-auto" />
+            <AtenntoLogo className="h-12 w-auto" />
             <p className="text-xs font-bold text-[#1B4332] break-words">
               Aquí Fue Logística · Red de Mandaderos Verificados
             </p>
             <h2
               id="courier-auth-title"
-              className="font-display text-lg sm:text-xl font-bold text-[#1D3557] leading-snug break-words"
+              className="font-display text-lg sm:text-xl font-bold text-[#0F172A] leading-snug break-words"
             >
-              Postúlate como Mandadero en Cisneros y el Nordeste
+              Postúlate como Mandadero
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Cerrar ventana"
-            className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 shrink-0"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </header>
 
@@ -91,7 +98,7 @@ export function CourierAuthModal({
                 setTab('register');
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[42px] ${
                 tab === 'register'
                   ? 'bg-[#6B1724] text-white'
                   : 'text-[#1D3557] hover:bg-white'
@@ -106,7 +113,7 @@ export function CourierAuthModal({
                 setTab('login');
                 setError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[42px] ${
                 tab === 'login'
                   ? 'bg-[#1D3557] text-white'
                   : 'text-[#1D3557] hover:bg-white'
@@ -119,9 +126,11 @@ export function CourierAuthModal({
 
           {tab === 'register' ? (
             <CourierSecurityApplicationForm
+              formId="courier-application-form"
+              hideInternalSubmit
               businesses={businesses}
               onSubmitApplication={onRegisterCourier}
-              submitLabel="Enviar postulación para auditoría y crear perfil"
+              submitLabel="Enviar postulación"
             />
           ) : (
             <form
@@ -140,13 +149,14 @@ export function CourierAuthModal({
               )}
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-[#1D3557]">
-                  Correo del mandadero
+                  Correo o WhatsApp del mandadero
                 </label>
                 <input
-                  type="email"
+                  type="text"
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="tu@correo.com"
+                  placeholder="tu@correo.com o tu WhatsApp"
+                  autoComplete="username"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
@@ -159,6 +169,7 @@ export function CourierAuthModal({
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="Tu contraseña"
+                  autoComplete="current-password"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
@@ -166,21 +177,24 @@ export function CourierAuthModal({
           )}
         </div>
 
-        <footer className="shrink-0 bg-[#F8F9FA] border-t border-slate-200 p-4 sm:px-6 sm:py-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2.5 rounded-lg bg-white border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 min-h-[44px]"
-          >
-            Cerrar
-          </button>
-          {tab === 'login' && (
+        <footer className="shrink-0 bg-[#F8FAFC] border-t border-slate-200 px-4 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-4 flex items-center justify-end">
+          {tab === 'register' ? (
+            <button
+              type="submit"
+              form="courier-application-form"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-sm font-semibold transition-colors min-h-[46px]"
+            >
+              <FileCheck2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Enviar postulación</span>
+            </button>
+          ) : (
             <button
               type="submit"
               form="courier-login-form"
-              className="flex-1 sm:flex-none px-5 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs sm:text-sm font-semibold transition-colors min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-sm font-semibold transition-colors min-h-[46px]"
             >
-              Ingresar al Panel de Mandadero
+              <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Ingresar al Panel de Mandadero</span>
             </button>
           )}
         </footer>

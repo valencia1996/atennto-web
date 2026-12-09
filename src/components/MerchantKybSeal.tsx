@@ -27,7 +27,7 @@ export function MerchantKybSeal({
           title="Empresa Legalmente Constituida · Ideal para compras corporativas y turismo institucional"
           className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-[#1D3557] leading-tight whitespace-nowrap"
         >
-          <span aria-hidden="true">🛡️</span>
+          <ShieldCheck className="w-3 h-3 text-[#1D3557] shrink-0" aria-hidden="true" />
           <span>Empresa Registrada</span>
           <span className="text-amber-700 font-extrabold" aria-hidden="true">
             · Formal
@@ -41,7 +41,7 @@ export function MerchantKybSeal({
           title="Comercio Tradicional Verificado · Autenticidad, arraigo y respaldo comunitario en Cisneros"
           className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-[#1B4332] leading-tight whitespace-nowrap"
         >
-          <span aria-hidden="true">🌿</span>
+          <Sprout className="w-3 h-3 text-[#059669] shrink-0" aria-hidden="true" />
           <span>Tradición de Cisneros</span>
         </span>
       );
@@ -67,7 +67,7 @@ export function MerchantKybSeal({
           title="Empresa Legalmente Constituida · Respaldo formal para compras corporativas y turismo institucional"
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-300/90 bg-gradient-to-r from-[#1D3557] to-[#264673] text-white text-[11px] font-bold whitespace-nowrap"
         >
-          <span aria-hidden="true">🛡️</span>
+          <ShieldCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
           <span>Empresa Registrada</span>
           <span className="text-amber-300 font-semibold">· Sello Formal</span>
         </span>
@@ -77,9 +77,9 @@ export function MerchantKybSeal({
       return (
         <span
           title="Comercio Tradicional Verificado · Autenticidad, arraigo y respaldo comunitario local"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#1B4332]/30 bg-emerald-50 text-[#1B4332] text-[11px] font-bold whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#059669]/30 bg-emerald-50 text-[#1B4332] text-[11px] font-bold whitespace-nowrap"
         >
-          <span aria-hidden="true">🌿</span>
+          <Sprout className="w-3.5 h-3.5 text-[#059669] shrink-0" aria-hidden="true" />
           <span>Tradición de Cisneros</span>
         </span>
       );
@@ -114,14 +114,14 @@ export function MerchantKybSeal({
   // Banner variant (Local Virtual / Merchant Dashboard)
   if (status === 'aprobado_formal') {
     return (
-      <div className="bg-[#F8F9FA] border border-[#1D3557]/25 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="bg-[#F8FAFC] border border-[#1D3557]/25 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-start gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[#1D3557] text-amber-300 inline-flex items-center justify-center shrink-0 mt-0.5">
             <ShieldCheck className="w-4 h-4" aria-hidden="true" />
           </div>
           <div className="space-y-0.5">
-            <p className="text-xs sm:text-sm font-bold text-[#1D3557]">
-              🛡️ Empresa Registrada · Empresa Legalmente Constituida
+            <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
+              Empresa Registrada · Empresa Legalmente Constituida
             </p>
             <p className="text-xs text-slate-600">
               Documentación comercial auditada por ATENNTO. Inspira confianza para
@@ -132,7 +132,7 @@ export function MerchantKybSeal({
           </div>
         </div>
         <span className="text-[11px] font-bold text-amber-800 whitespace-nowrap shrink-0">
-          Sello Azul / Oro
+          Sello Formal
         </span>
       </div>
     );
@@ -140,14 +140,14 @@ export function MerchantKybSeal({
 
   if (status === 'aprobado_tradicional') {
     return (
-      <div className="bg-emerald-50/70 border border-[#1B4332]/25 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="bg-emerald-50/70 border border-[#059669]/25 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-start gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[#1B4332] text-white inline-flex items-center justify-center shrink-0 mt-0.5">
             <Sprout className="w-4 h-4" aria-hidden="true" />
           </div>
           <div className="space-y-0.5">
             <p className="text-xs sm:text-sm font-bold text-[#1B4332]">
-              🌿 Tradición de Cisneros · Comercio Tradicional Verificado
+              Tradición de Cisneros · Comercio Tradicional Verificado
             </p>
             <p className="text-xs text-slate-700">
               Identidad, arraigo físico y referencia comunitaria validados por
@@ -155,8 +155,8 @@ export function MerchantKybSeal({
             </p>
           </div>
         </div>
-        <span className="text-[11px] font-bold text-[#1B4332] whitespace-nowrap shrink-0">
-          Sello Verde Verificado
+        <span className="text-[11px] font-bold text-[#059669] whitespace-nowrap shrink-0">
+          Comercio Verificado
         </span>
       </div>
     );

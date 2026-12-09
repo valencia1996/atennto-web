@@ -120,7 +120,7 @@ export function CheckoutLocationMap({
       )}
 
       <div
-        className="h-52 sm:h-56 w-full rounded-xl overflow-hidden border border-slate-300 relative z-0 bg-slate-100"
+        className="h-52 sm:h-56 w-full rounded-xl overflow-hidden border border-slate-300 relative isolate z-[1] bg-slate-100"
         aria-label="Mapa interactivo para fijar ubicación en Cisneros"
       >
         <MapContainer
@@ -205,7 +205,7 @@ export function SuperadminBusinessesMap({
 
   return (
     <div
-      className="h-[380px] sm:h-[460px] w-full rounded-xl overflow-hidden border border-slate-300 relative z-0 bg-slate-100"
+      className="h-[380px] sm:h-[460px] w-full rounded-xl overflow-hidden border border-slate-300 relative isolate z-[1] bg-slate-100"
       aria-label="Mapa de calibración real de comercios y mandaderos en vivo en Cisneros"
     >
       <MapContainer

@@ -982,120 +982,210 @@ export function PushNotificationsControlPanel({
             No se encontraron usuarios con los filtros seleccionados.
           </div>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#F8F9FA] border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4">Usuario y Rol</th>
-                  <th className="py-3 px-4">Comercio / Operación</th>
-                  <th className="py-3 px-4">Contacto</th>
-                  <th className="py-3 px-4">Permiso Push</th>
-                  <th className="py-3 px-4">Preferencias</th>
-                  <th className="py-3 px-4">Última sincronización</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {visibleUsers.map((user) => {
-                  const badge = getPermissionBadgeMeta(
-                    user.permission,
-                    user.enabled,
-                  );
-                  const BadgeIcon = badge.icon;
-                  return (
-                    <tr
-                      key={user.key}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-[#1D3557]">
+          <>
+            {/* Vista en tarjetas para móvil (< 768px) */}
+            <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+              {visibleUsers.map((user) => {
+                const badge = getPermissionBadgeMeta(
+                  user.permission,
+                  user.enabled,
+                );
+                const BadgeIcon = badge.icon;
+                return (
+                  <article key={`mobile-${user.key}`} className="p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#0F172A] truncate">
                           {user.nombre}
-                        </div>
-                        <span
-                          className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            user.role === 'courier'
-                              ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
-                              : 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
-                          }`}
-                        >
-                          {user.role === 'courier' ? (
-                            <Truck className="w-3 h-3" aria-hidden="true" />
-                          ) : (
-                            <Store className="w-3 h-3" aria-hidden="true" />
-                          )}
-                          <span>
-                            {user.role === 'courier'
-                              ? 'Mandadero'
-                              : 'Comerciante'}
-                          </span>
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-700 max-w-[220px]">
-                        <p className="font-medium truncate">
+                        </p>
+                        <p className="text-xs text-slate-600 truncate">
                           {user.contextLabel}
                         </p>
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-600">
-                        <p className="font-mono text-[11px] truncate max-w-[200px]">
-                          {user.email || 'Sin correo'}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {user.telefono
-                            ? formatContactDisplay(user.telefono)
-                            : 'Sin WhatsApp'}
-                        </p>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${badge.classes}`}
-                        >
-                          <BadgeIcon
-                            className="w-3.5 h-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span>{badge.label}</span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                          user.role === 'courier'
+                            ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                            : 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
+                        }`}
+                      >
+                        {user.role === 'courier' ? (
+                          <Truck className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <Store className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>
+                          {user.role === 'courier' ? 'Mandadero' : 'Comerciante'}
                         </span>
-                      </td>
+                      </span>
+                    </div>
 
-                      <td className="py-3 px-4">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="text-[11px] text-slate-600 space-y-0.5">
+                      <p className="font-mono truncate">
+                        {user.email || 'Sin correo'}
+                      </p>
+                      <p className="tabular-nums text-slate-500">
+                        {user.telefono
+                          ? formatContactDisplay(user.telefono)
+                          : 'Sin WhatsApp'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold ${badge.classes}`}
+                      >
+                        <BadgeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{badge.label}</span>
+                      </span>
+
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                          user.soundEnabled
+                            ? 'bg-slate-50 text-[#1D3557] border-slate-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {user.soundEnabled ? (
+                          <Volume2 className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <VolumeX className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{user.soundEnabled ? 'Sonido ON' : 'Silenciado'}</span>
+                      </span>
+
+                      {user.quietHoursEnabled && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-indigo-50 text-indigo-800 border-indigo-200 text-[10px] font-semibold">
+                          <Moon className="w-3 h-3" aria-hidden="true" />
+                          <span>Silencio nocturno</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Última sincronización: {formatSyncTimestamp(user.updatedAt)}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+
+            {/* Tabla en tablet y escritorio (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4">Usuario y Rol</th>
+                    <th className="py-3 px-4">Comercio / Operación</th>
+                    <th className="py-3 px-4">Contacto</th>
+                    <th className="py-3 px-4">Permiso Push</th>
+                    <th className="py-3 px-4">Preferencias</th>
+                    <th className="py-3 px-4">Última sincronización</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {visibleUsers.map((user) => {
+                    const badge = getPermissionBadgeMeta(
+                      user.permission,
+                      user.enabled,
+                    );
+                    const BadgeIcon = badge.icon;
+                    return (
+                      <tr
+                        key={user.key}
+                        className="hover:bg-slate-50/80 transition-colors"
+                      >
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-[#0F172A]">
+                            {user.nombre}
+                          </div>
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${
-                              user.soundEnabled
-                                ? 'bg-slate-50 text-[#1D3557] border-slate-200'
-                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              user.role === 'courier'
+                                ? 'bg-emerald-50 text-[#1B4332] border-[#1B4332]/25'
+                                : 'bg-rose-50 text-[#6B1724] border-[#6B1724]/25'
                             }`}
                           >
-                            {user.soundEnabled ? (
-                              <Volume2 className="w-3 h-3" aria-hidden="true" />
+                            {user.role === 'courier' ? (
+                              <Truck className="w-3 h-3" aria-hidden="true" />
                             ) : (
-                              <VolumeX className="w-3 h-3" aria-hidden="true" />
+                              <Store className="w-3 h-3" aria-hidden="true" />
                             )}
                             <span>
-                              {user.soundEnabled ? 'Sonido ON' : 'Silenciado'}
+                              {user.role === 'courier'
+                                ? 'Mandadero'
+                                : 'Comerciante'}
                             </span>
                           </span>
+                        </td>
 
-                          {user.quietHoursEnabled && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-indigo-50 text-indigo-800 border-indigo-200 text-[10px] font-semibold">
-                              <Moon className="w-3 h-3" aria-hidden="true" />
-                              <span>Silencio nocturno</span>
+                        <td className="py-3 px-4 text-slate-700 max-w-[220px]">
+                          <p className="font-medium truncate">
+                            {user.contextLabel}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-600">
+                          <p className="font-mono text-[11px] truncate max-w-[200px]">
+                            {user.email || 'Sin correo'}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {user.telefono
+                              ? formatContactDisplay(user.telefono)
+                              : 'Sin WhatsApp'}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${badge.classes}`}
+                          >
+                            <BadgeIcon
+                              className="w-3.5 h-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>{badge.label}</span>
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                user.soundEnabled
+                                  ? 'bg-slate-50 text-[#1D3557] border-slate-200'
+                                  : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}
+                            >
+                              {user.soundEnabled ? (
+                                <Volume2 className="w-3 h-3" aria-hidden="true" />
+                              ) : (
+                                <VolumeX className="w-3 h-3" aria-hidden="true" />
+                              )}
+                              <span>
+                                {user.soundEnabled ? 'Sonido ON' : 'Silenciado'}
+                              </span>
                             </span>
-                          )}
-                        </div>
-                      </td>
 
-                      <td className="py-3 px-4 text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
-                        {formatSyncTimestamp(user.updatedAt)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                            {user.quietHoursEnabled && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-indigo-50 text-indigo-800 border-indigo-200 text-[10px] font-semibold">
+                                <Moon className="w-3 h-3" aria-hidden="true" />
+                                <span>Silencio nocturno</span>
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
+                          {formatSyncTimestamp(user.updatedAt)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
 
         {filteredUsers.length > visibleLimit && (

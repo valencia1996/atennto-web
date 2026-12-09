@@ -194,7 +194,7 @@ export function buildUnifiedCredentialRows(
       sector: 'Logística Aquí Fue',
       categoria: `${transportLabel}${plate}`,
       plan: 'Mandadero Rural',
-      direccion: courier.coverageZones.join(' / ') || 'Cisneros y veredas',
+      direccion: (courier.coverageZones ?? []).join(' / ') || 'Cisneros y veredas',
       correo: courier.email,
       telefono: courier.telefono,
       contrasena: courier.password,

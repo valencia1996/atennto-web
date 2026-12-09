@@ -63,6 +63,11 @@ export const AUDIT_CATEGORY_META: Record<
     shortLabel: 'Edición',
     classes: 'bg-slate-100 text-slate-700 border-slate-300',
   },
+  transaccionesSospechosas: {
+    label: 'Alertas Financieras',
+    shortLabel: 'Alertas',
+    classes: 'bg-rose-100 text-[#6B1724] border-[#6B1724]/40',
+  },
 };
 
 export const AUDIT_FILTER_CATEGORIES: Array<{
@@ -77,6 +82,7 @@ export const AUDIT_FILTER_CATEGORIES: Array<{
   { id: 'escrow', label: 'Despachos' },
   { id: 'mandadero', label: 'Mandadero' },
   { id: 'edicion', label: 'Edición' },
+  { id: 'transaccionesSospechosas', label: 'Alertas' },
 ];
 
 function escapeCsvCell(value: string | number | null | undefined): string {
@@ -219,6 +225,7 @@ export function AuditLogsPanel({
       escrow: 0,
       mandadero: 0,
       edicion: 0,
+      transaccionesSospechosas: 0,
     };
     sorted.forEach((log) => {
       countsByCategory[log.category] = (countsByCategory[log.category] ?? 0) + 1;
@@ -732,9 +739,114 @@ export function AuditLogsPanel({
             No hay eventos de auditoría que coincidan con los filtros actuales.
           </p>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+          <>
+            {/* Tarjetas expandibles en móvil (< 768px) */}
+            <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+              {paginatedLogs.map((log) => {
+                const meta = AUDIT_CATEGORY_META[log.category];
+                const isExpanded = expandedId === log.id;
+                const isCurrentAdmin =
+                  log.actorEmail.trim().toLowerCase() ===
+                  adminEmail.trim().toLowerCase();
+
+                return (
+                  <article
+                    key={`mobile-${log.id}`}
+                    className={isExpanded ? 'bg-[#FAF6F0]/75' : 'bg-white'}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedId((prev) =>
+                          prev === log.id ? null : log.id,
+                        )
+                      }
+                      className="w-full text-left p-3.5 space-y-2 min-h-[44px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${meta.classes}`}
+                        >
+                          {meta.label}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                          <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{log.createdAt}</span>
+                        </span>
+                      </div>
+
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs font-bold text-[#0F172A]">
+                            {log.action}
+                          </p>
+                          <p className="text-xs font-semibold text-[#6B1724] truncate">
+                            {log.targetLabel}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            Por {log.actorName}
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-[#1D3557] shrink-0">
+                          <span>{isExpanded ? 'Ocultar' : 'Ver'}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                        </span>
+                      </div>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="px-3.5 pb-3.5 pt-2 border-t border-dashed border-slate-300 space-y-2.5 text-xs">
+                        <p className="text-slate-800 leading-relaxed">
+                          {log.detail}
+                        </p>
+                        <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1 text-[11px]">
+                          <p className="text-slate-500">
+                            ID:{' '}
+                            <span className="font-mono text-[#1D3557]">
+                              {log.id}
+                            </span>
+                          </p>
+                          <p className="text-slate-500 break-all">
+                            Actor:{' '}
+                            <span className="font-mono text-[#1D3557]">
+                              {log.actorEmail}
+                            </span>
+                          </p>
+                          <p className="text-slate-500">
+                            Marca:{' '}
+                            <span className="font-mono tabular-nums text-[#1D3557]">
+                              {new Date(log.createdAtTs).toLocaleString('es-CO')}
+                            </span>
+                          </p>
+                          <p className="font-semibold">
+                            Origen:{' '}
+                            <span
+                              className={
+                                isCurrentAdmin
+                                  ? 'text-[#1D3557]'
+                                  : 'text-amber-800'
+                              }
+                            >
+                              {isCurrentAdmin ? 'Sesión actual' : 'Otro administrador'}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+
+            {/* Tabla en tablet y escritorio (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-[#F8F9FA] border-b border-slate-200 text-slate-600">
+              <thead className="bg-[#F8FAFC] border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
                     Fecha / Hora
@@ -873,7 +985,8 @@ export function AuditLogsPanel({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
 
         {/* Controles de paginación */}
@@ -889,7 +1002,7 @@ export function AuditLogsPanel({
                 type="button"
                 disabled={currentPage <= 1}
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-semibold text-[#1D3557] min-h-[34px]"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-semibold text-[#1D3557] min-h-[40px]"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Anterior</span>

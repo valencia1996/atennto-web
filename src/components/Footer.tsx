@@ -1,34 +1,32 @@
 import { MapPin, MessageCircle, Mail, Globe } from 'lucide-react';
-import {
-  ATENNTO_EMAIL,
-  ATENNTO_INSTAGRAM,
-  ATENNTO_WHATSAPP,
-} from '../data/directory';
+import { BRAND_CONFIG, formatWhatsAppDisplay } from '../config/brand';
 import { AtenntoLogo } from './AtenntoLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function Footer() {
-  const whatsappUrl = `https://wa.me/${ATENNTO_WHATSAPP}?text=${encodeURIComponent(
+  const whatsappUrl = `https://wa.me/${BRAND_CONFIG.whatsapp}?text=${encodeURIComponent(
     'Hola ATENNTO, quiero comunicarme con el punto de atención en Cisneros.',
   )}`;
 
   return (
-    <footer className="bg-[#162944] text-slate-200 border-t border-[#457B9D]/30">
+    <footer className="bg-[#162944] text-slate-200 border-t border-[#457B9D]/30 pb-20 md:pb-0">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-12">
           <div className="md:col-span-5 space-y-4">
             <a
               href="#inicio"
               aria-label="ATENNTO — Volver arriba"
-              className="inline-flex items-center bg-white rounded-xl px-4 py-2.5 shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              className="inline-flex items-center rounded-lg py-1 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
             >
-              <AtenntoLogo className="h-8 w-auto" />
+              <AtenntoLogo variant="light" className="h-16 sm:h-20 w-auto" />
             </a>
             <p className="text-sm text-slate-300 leading-relaxed max-w-sm">
-              Tecnología, software y directorio local de Cisneros y el Nordeste antioqueño.
+              {BRAND_CONFIG.tagline}
             </p>
             <p className="text-xs text-slate-400">
-              <span className="text-white font-medium">atennto.co</span>
+              <span className="text-white font-medium">{BRAND_CONFIG.domain}</span>
             </p>
+            <PWAInstallButton variant="footer" />
           </div>
 
           <div className="md:col-span-3 space-y-3">
@@ -74,7 +72,7 @@ export function Footer() {
                   className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5"
                   aria-hidden="true"
                 />
-                <span>Cra. Bolívar, Cisneros, Antioquia</span>
+                <span>{BRAND_CONFIG.address}</span>
               </li>
               <li>
                 <a
@@ -87,7 +85,7 @@ export function Footer() {
                     className="w-4 h-4 text-emerald-300 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>+{ATENNTO_WHATSAPP}</span>
+                  <span>{formatWhatsAppDisplay(BRAND_CONFIG.whatsapp)}</span>
                 </a>
               </li>
               <li className="flex items-center gap-2.5">
@@ -95,18 +93,18 @@ export function Footer() {
                   className="w-4 h-4 text-sky-300 shrink-0"
                   aria-hidden="true"
                 />
-                <span>{ATENNTO_INSTAGRAM}</span>
+                <span>{BRAND_CONFIG.instagram}</span>
               </li>
               <li>
                 <a
-                  href={`mailto:${ATENNTO_EMAIL}`}
+                  href={`mailto:${BRAND_CONFIG.email}`}
                   className="inline-flex items-center gap-2.5 hover:text-white transition-colors"
                 >
                   <Mail
                     className="w-4 h-4 text-sky-300 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>{ATENNTO_EMAIL}</span>
+                  <span>{BRAND_CONFIG.email}</span>
                 </a>
               </li>
             </ul>
@@ -143,15 +141,15 @@ export function Footer() {
             <p className="font-medium text-white">
               Contacto directo:{' '}
               <a
-                href={`mailto:${ATENNTO_EMAIL}`}
+                href={`mailto:${BRAND_CONFIG.email}`}
                 className="underline hover:text-emerald-300"
               >
-                {ATENNTO_EMAIL}
+                {BRAND_CONFIG.email}
               </a>{' '}
-              · Cra. Bolívar, Cisneros, Antioquia.
+              · {BRAND_CONFIG.address}.
             </p>
             <p className="text-slate-400">
-              © {new Date().getFullYear()} ATENNTO · atennto.co
+              © {new Date().getFullYear()} {BRAND_CONFIG.name} · {BRAND_CONFIG.domain}
             </p>
           </div>
         </div>

@@ -6,9 +6,7 @@ import {
   LogIn,
   UserPlus,
   Store,
-  Shield,
   ShoppingBag,
-  Truck,
 } from 'lucide-react';
 import {
   ATENNTO_WHATSAPP,
@@ -19,7 +17,6 @@ import {
   type MacroSector,
   type UserRole,
 } from '../data/directory';
-import { CourierSecurityApplicationForm } from './CourierSecurityApplicationForm';
 import { MerchantKybApplicationForm } from './MerchantKybApplicationForm';
 import {
   ADMIN_MIN_PASSWORD_LENGTH,
@@ -27,6 +24,11 @@ import {
   normalizePhoneDigits,
   type AdminAuthState,
 } from '../utils/adminSecurity';
+import {
+  MIN_PASSWORD_LENGTH,
+  evaluatePasswordStrength,
+} from '../config/brand';
+import { apiRecordLegalConsent } from '../utils/apiClient';
 
 export type LeadModalState =
   | { type: 'closed' }
@@ -46,6 +48,7 @@ export interface RegisterOwnerPayload {
   businessSector: MacroSector;
   businessAddress: string;
   kyb?: BusinessKybProfile;
+  legalConsentAccepted?: boolean;
 }
 
 export interface RegisterBuyerPayload {
@@ -55,6 +58,7 @@ export interface RegisterBuyerPayload {
   direccion: string;
   vereda: string;
   password: string;
+  legalConsentAccepted: boolean;
 }
 
 export interface UniversalLoginPayload {
@@ -68,18 +72,21 @@ interface LeadModalProps {
   businesses?: BusinessRecord[];
   adminAuth: AdminAuthState;
   onClose: () => void;
-  onRegisterOwnerAndBusiness: (payload: RegisterOwnerPayload) => {
-    ok: boolean;
-    error?: string;
-  };
-  onRegisterBuyer?: (payload: RegisterBuyerPayload) => {
-    ok: boolean;
-    error?: string;
-  };
-  onRegisterCourier?: (courier: CourierRecord) => {
-    ok: boolean;
-    error?: string;
-  };
+  onRegisterOwnerAndBusiness: (
+    payload: RegisterOwnerPayload,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
+  onRegisterBuyer?: (
+    payload: RegisterBuyerPayload,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
+  onRegisterCourier?: (
+    courier: CourierRecord,
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
   onSetupInitialAdmin: (payload: {
     nombre: string;
     email: string;
@@ -95,7 +102,7 @@ interface LeadModalProps {
 }
 
 const ROLE_OPTIONS: Array<{
-  id: UserRole;
+  id: Exclude<UserRole, 'superadmin' | 'courier'>;
   label: string;
   hint: string;
   icon: typeof ShoppingBag;
@@ -111,18 +118,6 @@ const ROLE_OPTIONS: Array<{
     label: 'Comerciante',
     hint: 'Mi local, catálogo y billetera',
     icon: Store,
-  },
-  {
-    id: 'courier',
-    label: 'Mandadero Rural',
-    hint: 'Rutas, entregas y fletes',
-    icon: Truck,
-  },
-  {
-    id: 'superadmin',
-    label: 'Equipo ATENNTO / Administrador',
-    hint: 'Torre de Control interna',
-    icon: Shield,
   },
 ];
 
@@ -161,12 +156,14 @@ export function LeadModal({
   );
   const [buyerAddress, setBuyerAddress] = useState('');
   const [buyerPassword, setBuyerPassword] = useState('');
+  const [buyerHabeasAccepted, setBuyerHabeasAccepted] = useState(false);
 
   // Custom Quote fields
   const [quoteName, setQuoteName] = useState('');
   const [quoteOrg, setQuoteOrg] = useState('');
   const [quotePhone, setQuotePhone] = useState('');
   const [quoteNotes, setQuoteNotes] = useState('');
+  const [quoteHabeasAccepted, setQuoteHabeasAccepted] = useState(false);
   const [compiledUrl, setCompiledUrl] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -182,15 +179,17 @@ export function LeadModal({
     setAdminSetupPassword('');
     setAdminSetupConfirm('');
     setLoginPassword('');
+    setBuyerHabeasAccepted(false);
+    setQuoteHabeasAccepted(false);
     if (state.type === 'onboarding') {
-      const nextRole = state.initialRole ?? 'buyer';
+      const nextRole =
+        state.initialRole &&
+        state.initialRole !== 'superadmin' &&
+        state.initialRole !== 'courier'
+          ? state.initialRole
+          : 'buyer';
       setSelectedRole(nextRole);
-      if (nextRole === 'superadmin') {
-        setAuthTab('login');
-        setLoginIdentifier('');
-      } else {
-        setAuthTab(state.initialTab ?? 'login');
-      }
+      setAuthTab(state.initialTab ?? 'login');
     }
   }, [state]);
 
@@ -212,7 +211,7 @@ export function LeadModal({
   if (state.type === 'closed') return null;
 
   if (state.type === 'quote') {
-    const handleQuoteSubmit = (e: FormEvent) => {
+    const handleQuoteSubmit = async (e: FormEvent) => {
       e.preventDefault();
       setError(null);
 
@@ -225,6 +224,27 @@ export function LeadModal({
         setError('Ingresa un número de WhatsApp válido (mínimo 7 dígitos).');
         return;
       }
+      if (!quoteHabeasAccepted) {
+        setError(
+          'Debes autorizar el tratamiento de datos personales (Ley 1581 de 2012) para enviar tu solicitud.',
+        );
+        return;
+      }
+
+      const consentRes = await apiRecordLegalConsent({
+        user_id: cleanPhone,
+        role: 'buyer',
+        consent_type: 'buyer_lead',
+        accepted: true,
+        policy_version: '2026-01',
+      });
+      if (!consentRes.ok) {
+        setError(
+          consentRes.error ||
+            'No fue posible registrar tu autorización de Habeas Data en el servidor. Intenta nuevamente.',
+        );
+        return;
+      }
 
       const text = `Hola ATENNTO, solicito cotización personalizada:\n• Solución: ${state.subject}\n• Nombre: ${quoteName.trim()}\n• Empresa / Entidad: ${quoteOrg.trim()}\n• WhatsApp: ${quotePhone.trim()}\n• Detalle del proyecto: ${quoteNotes.trim() || 'Requiero asesoría para definir alcance y tiempos.'}`;
       setCompiledUrl(
@@ -234,24 +254,25 @@ export function LeadModal({
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4"
+        className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-labelledby="quote-modal-title"
         onClick={onClose}
       >
         <div
-          className="bg-white rounded-2xl w-[94vw] max-w-lg border border-slate-200 shadow-xl max-h-[85dvh] flex flex-col overflow-hidden"
+          className="bg-white rounded-t-2xl sm:rounded-2xl w-full sm:w-[94vw] max-w-lg border border-slate-200 shadow-xl max-h-[92dvh] sm:max-h-[85dvh] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-4 sm:px-6 border-b border-slate-200 bg-white">
+          <div className="sm:hidden w-10 h-1 bg-slate-300 rounded-full mx-auto mt-2.5 shrink-0" aria-hidden="true" />
+          <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 bg-white">
             <div className="space-y-1 min-w-0">
               <p className="text-xs font-semibold text-[#1D3557] break-words">
                 Agencia de Software ATENNTO · Cotización a la Medida
               </p>
               <h3
                 id="quote-modal-title"
-                className="font-display text-lg sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
+                className="font-display text-lg sm:text-xl font-bold text-[#0F172A] break-words leading-snug"
               >
                 {state.subject}
               </h3>
@@ -260,13 +281,13 @@ export function LeadModal({
               type="button"
               onClick={onClose}
               aria-label="Cerrar ventana"
-              className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
             >
               <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-5">
+          <div className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-5">
 
           {compiledUrl ? (
             <div className="bg-[#F8F9FA] border border-[#1B4332]/30 rounded-xl p-5 space-y-4">
@@ -391,6 +412,29 @@ export function LeadModal({
                 />
               </div>
 
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3 cursor-pointer text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  required
+                  checked={quoteHabeasAccepted}
+                  onChange={(e) => setQuoteHabeasAccepted(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#6B1724] focus:ring-[#6B1724] shrink-0"
+                />
+                <span className="leading-relaxed">
+                  Autorizo el tratamiento de mis datos personales conforme a la{' '}
+                  <strong>Ley 1581 de 2012 (Habeas Data)</strong> para recibir
+                  esta cotización.{' '}
+                  <button
+                    type="button"
+                    onClick={() => window.abrirModalTerminos?.('pqrs')}
+                    className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+                  >
+                    Ver política legal
+                  </button>
+                  . *
+                </span>
+              </label>
+
               <button
                 type="submit"
                 className="w-full inline-flex items-center justify-center px-5 py-3 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-sm font-semibold transition-colors min-h-[44px]"
@@ -510,7 +554,7 @@ export function LeadModal({
     }
   };
 
-  const handleBuyerRegisterSubmit = (e: FormEvent) => {
+  const handleBuyerRegisterSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!onRegisterBuyer) return;
@@ -527,18 +571,25 @@ export function LeadModal({
       setError('Ingresa tu dirección o punto de referencia en Cisneros.');
       return;
     }
-    if (buyerPassword.trim().length < 4) {
-      setError('Crea una contraseña de al menos 4 caracteres.');
+    if (buyerPassword.trim().length < MIN_PASSWORD_LENGTH) {
+      setError(`Crea una contraseña de al menos ${MIN_PASSWORD_LENGTH} caracteres.`);
+      return;
+    }
+    if (!buyerHabeasAccepted) {
+      setError(
+        'Debes marcar la casilla obligatoria autorizando el tratamiento de datos personales (Ley 1581 de 2012) para crear tu cuenta.',
+      );
       return;
     }
 
-    const res = onRegisterBuyer({
+    const res = await onRegisterBuyer({
       nombre: buyerName.trim(),
       whatsapp: buyerPhone.trim(),
       email: buyerEmail.trim().toLowerCase() || undefined,
       vereda: buyerVereda,
       direccion: buyerAddress.trim(),
       password: buyerPassword.trim(),
+      legalConsentAccepted: true,
     });
     if (!res.ok && res.error) {
       setError(res.error);
@@ -556,51 +607,48 @@ export function LeadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-modal-title"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl w-[94vw] max-w-lg sm:max-w-2xl border border-slate-200 shadow-xl max-h-[85dvh] flex flex-col overflow-hidden"
+        className="bg-white rounded-t-2xl sm:rounded-2xl w-full sm:w-[94vw] max-w-lg sm:max-w-2xl border border-slate-200 shadow-xl max-h-[92dvh] sm:max-h-[88dvh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-4 sm:px-6 border-b border-slate-200 bg-white">
+        <div className="sm:hidden w-10 h-1 bg-slate-300 rounded-full mx-auto mt-2.5 shrink-0" aria-hidden="true" />
+        <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 bg-white">
           <div className="space-y-0.5 min-w-0">
             <p className="text-xs font-bold text-[#6B1724] break-words">
               Ecosistema ATENNTO · Cisneros y Nordeste
             </p>
             <h3
               id="onboarding-modal-title"
-              className="font-display text-base sm:text-xl font-bold text-[#1D3557] break-words leading-snug"
+              className="font-display text-lg sm:text-xl font-bold text-[#0F172A] leading-snug"
             >
-              {selectedRole === 'superadmin' && adminAuthMode === 'modo_setup_inicial'
-                ? 'Protocolo de Activación Inicial'
-                : 'Inicio de Sesión Universal / Mi Cuenta'}
+              Tu cuenta
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 break-words">
-              {selectedRole === 'superadmin' && adminAuthMode === 'modo_setup_inicial'
-                ? 'Configuración única del Super Administrador Maestro ATENNTO.'
-                : 'Selecciona tu perfil para ingresar con tu correo o teléfono.'}
+              Elige tu perfil para ingresar con correo o WhatsApp.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Cerrar ventana"
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-5">
 
-        {/* Selector de Rol Multirrol */}
+        {/* Selector de Rol Público (Comprador y Comerciante) */}
         <div className="space-y-2">
           <p className="text-xs font-bold text-[#1D3557]">
-            1. ¿Con qué rol ingresas?
+            1. ¿Con qué perfil ingresas?
           </p>
           <div
             role="radiogroup"
@@ -622,11 +670,7 @@ export function LeadModal({
                   }}
                   className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-colors min-h-[52px] ${
                     isActive
-                      ? roleOpt.id === 'superadmin'
-                        ? 'bg-[#1D3557] text-white border-[#1D3557]'
-                        : roleOpt.id === 'courier'
-                          ? 'bg-[#1B4332] text-white border-[#1B4332]'
-                          : 'bg-[#6B1724] text-white border-[#6B1724]'
+                      ? 'bg-[#6B1724] text-white border-[#6B1724]'
                       : 'bg-[#F8F9FA] text-[#1D3557] border-slate-200 hover:border-slate-300 hover:bg-white'
                   }`}
                 >
@@ -992,10 +1036,11 @@ export function LeadModal({
                 businessSector: data.businessSector,
                 businessAddress: data.businessAddress,
                 kyb: data.kyb,
+                legalConsentAccepted: data.legalConsentAccepted,
               })
             }
           />
-        ) : selectedRole === 'buyer' ? (
+        ) : (
           <form
             onSubmit={handleBuyerRegisterSubmit}
             className="space-y-4"
@@ -1068,17 +1113,67 @@ export function LeadModal({
               </div>
               <div className="sm:col-span-2 space-y-1">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Contraseña simple *
+                  Contraseña * (mínimo {MIN_PASSWORD_LENGTH} caracteres)
                 </label>
                 <input
                   type="password"
+                  required
+                  minLength={MIN_PASSWORD_LENGTH}
+                  autoComplete="new-password"
                   value={buyerPassword}
                   onChange={(e) => setBuyerPassword(e.target.value)}
-                  placeholder="Mínimo 4 caracteres"
+                  placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 />
+                {buyerPassword.length > 0 && (() => {
+                  const st = evaluatePasswordStrength(buyerPassword);
+                  return (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${st.barClass}`}
+                          style={{ width: `${(st.score / 3) * 100}%` }}
+                        />
+                      </div>
+                      <p className={`text-[11px] font-medium ${st.textClass}`}>
+                        {st.label}
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3 cursor-pointer text-xs text-slate-700">
+              <input
+                type="checkbox"
+                required
+                checked={buyerHabeasAccepted}
+                onChange={(e) => setBuyerHabeasAccepted(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#6B1724] focus:ring-[#6B1724] shrink-0"
+              />
+              <span className="leading-relaxed">
+                Autorizo expresamente a <strong>ATENNTO</strong> el tratamiento
+                de mis datos personales conforme a la{' '}
+                <strong>Ley 1581 de 2012 (Habeas Data)</strong> y acepto los{' '}
+                <button
+                  type="button"
+                  onClick={() => window.abrirModalTerminos?.('general')}
+                  className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+                >
+                  Términos y Condiciones
+                </button>{' '}
+                y la{' '}
+                <button
+                  type="button"
+                  onClick={() => window.abrirModalTerminos?.('pqrs')}
+                  className="font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+                >
+                  Política de Privacidad y PQRS
+                </button>
+                . *
+              </span>
+            </label>
+
             <button
               type="submit"
               className="w-full py-3 px-5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-sm font-semibold min-h-[44px]"
@@ -1086,16 +1181,6 @@ export function LeadModal({
               Crear mi cuenta de Comprador / Vecino
             </button>
           </form>
-        ) : (
-          <CourierSecurityApplicationForm
-            businesses={businesses}
-            onSubmitApplication={(courier) =>
-              onRegisterCourier
-                ? onRegisterCourier(courier)
-                : { ok: false, error: 'Registro no disponible.' }
-            }
-            submitLabel="Enviar postulación como Mandadero Rural"
-          />
         )}
         </div>
       </div>

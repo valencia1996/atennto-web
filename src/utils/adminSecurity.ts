@@ -5,7 +5,7 @@ export const ADMIN_LOCKOUT_STORAGE_KEY = 'atennto_admin_lockout_v1';
 export const ADMIN_MAX_FAILED_ATTEMPTS = 3;
 export const ADMIN_LOCKOUT_DURATION_MS = 10 * 60 * 1000; // 10 minutos
 export const ADMIN_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutos
-export const ADMIN_MIN_PASSWORD_LENGTH = 6;
+export const ADMIN_MIN_PASSWORD_LENGTH = 8;
 
 export type AdminAuthMode = 'modo_setup_inicial' | 'modo_login';
 
@@ -48,6 +48,196 @@ export const ADMIN_PROFILE_ROLE_META: Record<
   },
 };
 
+export type AccessLevel = 'none' | 'read' | 'write';
+
+export type AdminModule =
+  | 'resumen'
+  | 'comercios_datos'
+  | 'comercios_kyb'
+  | 'comercios_gps'
+  | 'logistica_despachos'
+  | 'logistica_mandaderos'
+  | 'finanzas_volumen'
+  | 'finanzas_wompi'
+  | 'marketing_etiquetas'
+  | 'marketing_push'
+  | 'marketing_reputacion'
+  | 'sistema_equipo_auditoria';
+
+export type AdminPermissionsMap = Record<AdminModule, AccessLevel>;
+
+export const ADMIN_MODULE_LIST: {
+  id: AdminModule;
+  section: 'resumen' | 'comercios' | 'logistica' | 'finanzas' | 'marketing' | 'sistema';
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: 'resumen', section: 'resumen', label: 'Resumen y KPIs', shortLabel: 'Resumen' },
+  { id: 'comercios_datos', section: 'comercios', label: 'Comercios: Datos, Planes y Catálogo', shortLabel: 'Comercios' },
+  { id: 'comercios_kyb', section: 'comercios', label: 'Comercios: Auditoría KYB', shortLabel: 'KYB' },
+  { id: 'comercios_gps', section: 'comercios', label: 'Comercios: Calibración GPS', shortLabel: 'GPS' },
+  { id: 'logistica_despachos', section: 'logistica', label: 'Logística: Despachos y Mapa Vivo', shortLabel: 'Despachos' },
+  { id: 'logistica_mandaderos', section: 'logistica', label: 'Logística: Mandaderos y Seguridad', shortLabel: 'Mandaderos' },
+  { id: 'finanzas_volumen', section: 'finanzas', label: 'Finanzas: Volumen y Liquidaciones', shortLabel: 'Volumen' },
+  { id: 'finanzas_wompi', section: 'finanzas', label: 'Finanzas: Pasarela Wompi', shortLabel: 'Wompi' },
+  { id: 'marketing_etiquetas', section: 'marketing', label: 'Marketing: Etiquetas Diarias', shortLabel: 'Etiquetas' },
+  { id: 'marketing_push', section: 'marketing', label: 'Marketing: Notificaciones Push', shortLabel: 'Push' },
+  { id: 'marketing_reputacion', section: 'marketing', label: 'Marketing: Reputación COCO', shortLabel: 'COCO' },
+  { id: 'sistema_equipo_auditoria', section: 'sistema', label: 'Sistema: Equipo, Respaldos y Logs', shortLabel: 'Sistema' },
+];
+
+export const FULL_SUPERADMIN_PERMISSIONS: AdminPermissionsMap = {
+  resumen: 'write',
+  comercios_datos: 'write',
+  comercios_kyb: 'write',
+  comercios_gps: 'write',
+  logistica_despachos: 'write',
+  logistica_mandaderos: 'write',
+  finanzas_volumen: 'write',
+  finanzas_wompi: 'write',
+  marketing_etiquetas: 'write',
+  marketing_push: 'write',
+  marketing_reputacion: 'write',
+  sistema_equipo_auditoria: 'write',
+};
+
+export const DEFAULT_ROLE_PERMISSIONS: Record<AdminProfileRole, AdminPermissionsMap> = {
+  OPERADOR_TORRE: {
+    resumen: 'read',
+    comercios_datos: 'write',
+    comercios_kyb: 'read',
+    comercios_gps: 'write',
+    logistica_despachos: 'write',
+    logistica_mandaderos: 'write',
+    finanzas_volumen: 'read',
+    finanzas_wompi: 'none',
+    marketing_etiquetas: 'write',
+    marketing_push: 'write',
+    marketing_reputacion: 'write',
+    sistema_equipo_auditoria: 'none',
+  },
+  VERIFICADOR_COMERCIOS: {
+    resumen: 'read',
+    comercios_datos: 'write',
+    comercios_kyb: 'write',
+    comercios_gps: 'write',
+    logistica_despachos: 'none',
+    logistica_mandaderos: 'read',
+    finanzas_volumen: 'none',
+    finanzas_wompi: 'none',
+    marketing_etiquetas: 'write',
+    marketing_push: 'none',
+    marketing_reputacion: 'read',
+    sistema_equipo_auditoria: 'none',
+  },
+  SOPORTE: {
+    resumen: 'read',
+    comercios_datos: 'read',
+    comercios_kyb: 'read',
+    comercios_gps: 'none',
+    logistica_despachos: 'read',
+    logistica_mandaderos: 'read',
+    finanzas_volumen: 'read',
+    finanzas_wompi: 'read',
+    marketing_etiquetas: 'none',
+    marketing_push: 'none',
+    marketing_reputacion: 'write',
+    sistema_equipo_auditoria: 'none',
+  },
+};
+
+export function normalizePermissionsMap(
+  raw: unknown,
+  fallbackRole: AdminProfileRole,
+): AdminPermissionsMap {
+  const base = { ...DEFAULT_ROLE_PERMISSIONS[fallbackRole] };
+  if (!raw || typeof raw !== 'object') return base;
+  const record = raw as Record<string, unknown>;
+  for (const mod of ADMIN_MODULE_LIST) {
+    const val = record[mod.id];
+    if (val === 'none' || val === 'read' || val === 'write') {
+      base[mod.id] = val;
+    }
+  }
+  return base;
+}
+
+export function canReadAdminModule(
+  permissions: AdminPermissionsMap,
+  moduleId: AdminModule,
+): boolean {
+  const level = permissions[moduleId];
+  return level === 'read' || level === 'write';
+}
+
+export function canWriteAdminModule(
+  permissions: AdminPermissionsMap,
+  moduleId: AdminModule,
+): boolean {
+  return permissions[moduleId] === 'write';
+}
+
+export function getEffectiveAdminPermissions(
+  adminAuth: AdminAuthState | undefined,
+  adminEmail: string,
+): {
+  isMaster: boolean;
+  roleLabel: string;
+  permissions: AdminPermissionsMap;
+} {
+  if (
+    !adminAuth ||
+    (!adminAuth.system_initialized && !adminAuth.inicializado)
+  ) {
+    return {
+      isMaster: true,
+      roleLabel: 'SUPER_ADMIN',
+      permissions: { ...FULL_SUPERADMIN_PERMISSIONS },
+    };
+  }
+  const normalizedEmail = (adminEmail || '').trim().toLowerCase();
+  const masterEmail = (
+    adminAuth.masterAdmin?.email ||
+    adminAuth.emailGerenteAutorizado ||
+    AUTHORIZED_ADMIN_EMAIL
+  )
+    .trim()
+    .toLowerCase();
+
+  // Modo Demo o coincidencia directa con el titular maestro -> SUPER_ADMIN total
+  if (
+    !normalizedEmail ||
+    normalizedEmail === masterEmail ||
+    normalizedEmail === 'demo@atennto.co' ||
+    normalizedEmail === AUTHORIZED_ADMIN_EMAIL
+  ) {
+    return {
+      isMaster: true,
+      roleLabel: 'SUPER_ADMIN',
+      permissions: { ...FULL_SUPERADMIN_PERMISSIONS },
+    };
+  }
+
+  // Solo degradar permisos si coincide explícitamente con un colaborador delegado en perfilesAdmin
+  const matched = adminAuth.perfilesAdmin.find(
+    (p) => p.email.trim().toLowerCase() === normalizedEmail,
+  );
+  if (matched) {
+    return {
+      isMaster: false,
+      roleLabel: ADMIN_PROFILE_ROLE_META[matched.cargo].shortLabel,
+      permissions: normalizePermissionsMap(matched.permissions, matched.cargo),
+    };
+  }
+
+  // Cualquier sesión superadmin autenticada por el servidor sin perfil delegado es SUPER_ADMIN completo
+  return {
+    isMaster: true,
+    roleLabel: 'SUPER_ADMIN',
+    permissions: { ...FULL_SUPERADMIN_PERMISSIONS },
+  };
+}
+
 export interface MasterAdminProfile {
   id: string;
   nombre: string;
@@ -63,6 +253,7 @@ export interface AdminProfileRecord {
   email: string;
   telefono?: string;
   cargo: AdminProfileRole;
+  permissions: AdminPermissionsMap;
   passwordHash: string;
   activo: boolean;
   createdAt: number;
@@ -154,6 +345,7 @@ function normalizeAdminProfiles(
       continue;
     }
     seenKeys.add(primaryKey);
+    const normalizedCargo = normalizeStaffRole(item.cargo);
     cleaned.push({
       id:
         typeof item.id === 'string' && item.id.trim().length > 0
@@ -162,7 +354,8 @@ function normalizeAdminProfiles(
       nombre,
       email,
       telefono,
-      cargo: normalizeStaffRole(item.cargo),
+      cargo: normalizedCargo,
+      permissions: normalizePermissionsMap(item.permissions, normalizedCargo),
       passwordHash,
       activo: item.activo !== false,
       createdAt:
@@ -464,6 +657,7 @@ export function createDelegatedAdminProfile(input: {
   email?: string;
   telefono?: string;
   cargo: AdminProfileRole;
+  permissions?: AdminPermissionsMap;
   passwordHash: string;
   createdBy: string;
 }):
@@ -534,12 +728,14 @@ export function createDelegatedAdminProfile(input: {
     };
   }
 
+  const normalizedCargo = normalizeStaffRole(input.cargo);
   const profile: AdminProfileRecord = {
     id: `staff-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     nombre: cleanName,
     email: hasValidEmail ? normalizedEmail : '',
     telefono: hasValidPhone ? cleanPhone : undefined,
-    cargo: normalizeStaffRole(input.cargo),
+    cargo: normalizedCargo,
+    permissions: normalizePermissionsMap(input.permissions, normalizedCargo),
     passwordHash: input.passwordHash.trim(),
     activo: true,
     createdAt: Date.now(),
@@ -558,7 +754,7 @@ export function updateDelegatedAdminProfile(
   patch: Partial<
     Pick<
       AdminProfileRecord,
-      'activo' | 'cargo' | 'passwordHash' | 'nombre' | 'telefono'
+      'activo' | 'cargo' | 'permissions' | 'passwordHash' | 'nombre' | 'telefono'
     >
   >,
 ):
@@ -569,10 +765,17 @@ export function updateDelegatedAdminProfile(
   if (!target) {
     return { ok: false, error: 'No se encontró el perfil del equipo.' };
   }
+  const nextCargo = patch.cargo ? normalizeStaffRole(patch.cargo) : target.cargo;
+  const nextPermissions = patch.permissions
+    ? normalizePermissionsMap(patch.permissions, nextCargo)
+    : patch.cargo && patch.cargo !== target.cargo
+      ? { ...DEFAULT_ROLE_PERMISSIONS[nextCargo] }
+      : target.permissions;
   const updated: AdminProfileRecord = {
     ...target,
     ...patch,
-    cargo: patch.cargo ? normalizeStaffRole(patch.cargo) : target.cargo,
+    cargo: nextCargo,
+    permissions: nextPermissions,
     updatedAt: Date.now(),
   };
   const nextState = persistAdminAuthState({
@@ -720,6 +923,7 @@ export interface MasterBackupValidationResult {
     couriers?: unknown[];
     wompiConfig?: Record<string, unknown>;
     wompiTransactions?: unknown[];
+    siteSettings?: Record<string, unknown>;
   };
 }
 
@@ -761,12 +965,25 @@ export function validateMasterBackupJson(
       : Array.isArray(payload.transacciones)
         ? payload.transacciones
         : undefined;
+    const siteSettings =
+      payload.siteSettings && typeof payload.siteSettings === 'object'
+        ? (payload.siteSettings as Record<string, unknown>)
+        : payload.galeriaPortada && typeof payload.galeriaPortada === 'object'
+          ? ({ homeGalleries: payload.galeriaPortada } as Record<string, unknown>)
+          : undefined;
 
-    if (!businesses && !orders && !couriers && !wompiConfig && !wompiTransactions) {
+    if (
+      !businesses &&
+      !orders &&
+      !couriers &&
+      !wompiConfig &&
+      !wompiTransactions &&
+      !siteSettings
+    ) {
       return {
         ok: false,
         error:
-          'El archivo JSON no tiene secciones reconocidas de ATENNTO (businesses/comercios, orders/ordenes, couriers/mandaderos o wompiConfig).',
+          'El archivo JSON no tiene secciones reconocidas de ATENNTO (businesses/comercios, orders/ordenes, couriers/mandaderos, wompiConfig o siteSettings).',
       };
     }
 
@@ -778,6 +995,7 @@ export function validateMasterBackupJson(
         couriers,
         wompiConfig,
         wompiTransactions,
+        siteSettings,
       },
     };
   } catch {

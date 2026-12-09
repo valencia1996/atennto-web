@@ -19,15 +19,27 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_MIN_PASSWORD_LENGTH,
+  ADMIN_MODULE_LIST,
   ADMIN_PROFILE_ROLE_META,
   AUTHORIZED_ADMIN_EMAIL,
+  DEFAULT_ROLE_PERMISSIONS,
   generateSecureTempPassword,
+  normalizePermissionsMap,
+  type AccessLevel,
   type AdminAuthState,
+  type AdminModule,
+  type AdminPermissionsMap,
   type AdminProfileRecord,
   type AdminProfileRole,
 } from '../utils/adminSecurity';
 
 type ProfileStatusFilter = 'todos' | 'activos' | 'suspendidos';
+
+const ACCESS_LEVEL_OPTIONS: { value: AccessLevel; label: string; activeCls: string }[] = [
+  { value: 'none', label: 'Sin acceso', activeCls: 'bg-slate-700 text-white border-slate-700' },
+  { value: 'read', label: 'Lectura', activeCls: 'bg-[#1D3557] text-white border-[#1D3557]' },
+  { value: 'write', label: 'Edición', activeCls: 'bg-[#1B4332] text-white border-[#1B4332]' },
+];
 
 interface ControlTowerSecurityTabProps {
   adminName: string;
@@ -43,12 +55,17 @@ interface ControlTowerSecurityTabProps {
     email: string;
     telefono?: string;
     cargo: AdminProfileRole;
+    permissions?: AdminPermissionsMap;
     password: string;
   }) => Promise<{
     ok: boolean;
     error?: string;
     profile?: AdminProfileRecord;
   }>;
+  onUpdateAdminProfilePermissions?: (
+    profileId: string,
+    permissions: AdminPermissionsMap,
+  ) => void;
   onToggleAdminProfileActive: (profileId: string, active: boolean) => void;
   onResetAdminProfilePassword: (
     profileId: string,
@@ -81,6 +98,7 @@ export function ControlTowerSecurityTab({
   adminAuth,
   onUpdateCurrentAdminPassword,
   onCreateAdminProfile,
+  onUpdateAdminProfilePermissions,
   onToggleAdminProfileActive,
   onResetAdminProfilePassword,
   onDeleteAdminProfile,
@@ -116,6 +134,11 @@ export function ControlTowerSecurityTab({
   const [profilePhone, setProfilePhone] = useState('');
   const [profileRole, setProfileRole] =
     useState<AdminProfileRole>('OPERADOR_TORRE');
+  const [profilePermissions, setProfilePermissions] =
+    useState<AdminPermissionsMap>(() => ({
+      ...DEFAULT_ROLE_PERMISSIONS.OPERADOR_TORRE,
+    }));
+  const [showCreateMatrix, setShowCreateMatrix] = useState(false);
   const [profilePassword, setProfilePassword] = useState('');
   const [profileConfirmPassword, setProfileConfirmPassword] = useState('');
   const [showNewProfilePwd, setShowNewProfilePwd] = useState(false);
@@ -137,7 +160,9 @@ export function ControlTowerSecurityTab({
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
-  // Estado inline por perfil (restablecer contraseña o confirmar eliminación sin window.confirm)
+  // Estado inline por perfil (permisos RBAC, restablecer contraseña o confirmar eliminación)
+  const [rbacTargetId, setRbacTargetId] = useState<string | null>(null);
+  const [rbacDraft, setRbacDraft] = useState<AdminPermissionsMap | null>(null);
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetPasswordDraft, setResetPasswordDraft] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
@@ -296,6 +321,7 @@ export function ControlTowerSecurityTab({
         email: cleanEmail,
         telefono: cleanPhone || undefined,
         cargo: profileRole,
+        permissions: profilePermissions,
         password: plainPassForHandoff,
       });
       if (!res.ok || !res.profile) {
@@ -737,10 +763,41 @@ export function ControlTowerSecurityTab({
                           )}
                         </button>
 
+                        {onUpdateAdminProfilePermissions && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTargetId(null);
+                              setConfirmDeleteId(null);
+                              if (rbacTargetId === profile.id) {
+                                setRbacTargetId(null);
+                                setRbacDraft(null);
+                              } else {
+                                setRbacTargetId(profile.id);
+                                setRbacDraft(
+                                  normalizePermissionsMap(
+                                    profile.permissions,
+                                    profile.cargo,
+                                  ),
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                              rbacTargetId === profile.id
+                                ? 'border-[#1D3557] bg-[#1D3557] text-white'
+                                : 'border-slate-300 bg-white hover:bg-slate-100 text-[#1D3557]'
+                            }`}
+                          >
+                            <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Permisos RBAC</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => {
                             setConfirmDeleteId(null);
+                            setRbacTargetId(null);
                             if (isResetting) {
                               setResetTargetId(null);
                               setResetPasswordDraft('');
@@ -785,6 +842,7 @@ export function ControlTowerSecurityTab({
                             type="button"
                             onClick={() => {
                               setResetTargetId(null);
+                              setRbacTargetId(null);
                               setConfirmDeleteId(profile.id);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700"
@@ -801,6 +859,106 @@ export function ControlTowerSecurityTab({
                     )}
                   </div>
 
+                  {/* Panel inline para editar permisos granulares por módulo (RBAC) */}
+                  {rbacTargetId === profile.id &&
+                    rbacDraft &&
+                    onUpdateAdminProfilePermissions && (
+                      <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-[#1D3557]">
+                              Matriz de permisos granulares (RBAC) · {profile.nombre}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              Define el nivel de acceso por submódulo: Sin acceso, Lectura o Edición.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRbacDraft({
+                                ...DEFAULT_ROLE_PERMISSIONS[profile.cargo],
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#1D3557]"
+                          >
+                            Restaurar preset {roleMeta.shortLabel}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {ADMIN_MODULE_LIST.map((mod) => (
+                            <div
+                              key={mod.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                            >
+                              <span className="text-xs font-semibold text-slate-800">
+                                {mod.label}
+                              </span>
+                              <div className="inline-flex items-center gap-1">
+                                {ACCESS_LEVEL_OPTIONS.map((opt) => {
+                                  const active = rbacDraft[mod.id] === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() =>
+                                        setRbacDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                [mod.id as AdminModule]: opt.value,
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                                        active
+                                          ? opt.activeCls
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRbacTargetId(null);
+                              setRbacDraft(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-600"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateAdminProfilePermissions(
+                                profile.id,
+                                rbacDraft,
+                              );
+                              setRbacTargetId(null);
+                              setRbacDraft(null);
+                              onNotify(
+                                `Permisos RBAC actualizados para ${profile.nombre}.`,
+                              );
+                            }}
+                            className="px-4 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-bold"
+                          >
+                            Guardar permisos RBAC
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                   {/* Panel inline para restablecer contraseña mediante handleResetAdminProfilePassword */}
                   {isResetting && (
                     <div className="rounded-xl bg-[#F8F9FA] border border-slate-200 p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
@@ -808,7 +966,7 @@ export function ControlTowerSecurityTab({
                         type="text"
                         value={resetPasswordDraft}
                         onChange={(e) => setResetPasswordDraft(e.target.value)}
-                        placeholder="Nueva contraseña temporal (mín. 6 caracteres)"
+                        placeholder={`Nueva contraseña temporal (mín. ${ADMIN_MIN_PASSWORD_LENGTH} caracteres)`}
                         className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono text-xs sm:text-sm focus:outline-none focus:border-[#1D3557]"
                       />
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -941,9 +1099,13 @@ export function ControlTowerSecurityTab({
                   <select
                     id="adm-profile-role"
                     value={profileRole}
-                    onChange={(e) =>
-                      setProfileRole(e.target.value as AdminProfileRole)
-                    }
+                    onChange={(e) => {
+                      const nextRole = e.target.value as AdminProfileRole;
+                      setProfileRole(nextRole);
+                      setProfilePermissions({
+                        ...DEFAULT_ROLE_PERMISSIONS[nextRole],
+                      });
+                    }}
                     className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-[#1D3557] focus:outline-none focus:border-[#1D3557]"
                   >
                     {(
@@ -974,10 +1136,59 @@ export function ControlTowerSecurityTab({
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500 bg-[#F8F9FA] border border-slate-200/80 rounded-lg px-3 py-2">
-                <strong className="text-[#1D3557]">Alcance del rol:</strong>{' '}
-                {ADMIN_PROFILE_ROLE_META[profileRole].description}
-              </p>
+              <div className="rounded-lg bg-[#F8F9FA] border border-slate-200/80 px-3 py-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-600">
+                    <strong className="text-[#1D3557]">Alcance del rol:</strong>{' '}
+                    {ADMIN_PROFILE_ROLE_META[profileRole].description}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateMatrix((prev) => !prev)}
+                    className="text-[11px] font-bold text-[#6B1724] hover:underline shrink-0"
+                  >
+                    {showCreateMatrix
+                      ? 'Ocultar matriz RBAC'
+                      : 'Personalizar permisos por módulo'}
+                  </button>
+                </div>
+
+                {showCreateMatrix && (
+                  <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-slate-200">
+                    {ADMIN_MODULE_LIST.map((mod) => (
+                      <div
+                        key={mod.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-white border border-slate-200 px-2.5 py-1.5"
+                      >
+                        <span className="text-[11px] font-semibold text-slate-700">
+                          {mod.label}
+                        </span>
+                        <div className="inline-flex items-center gap-1">
+                          {ACCESS_LEVEL_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                setProfilePermissions((prev) => ({
+                                  ...prev,
+                                  [mod.id]: opt.value,
+                                }))
+                              }
+                              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                profilePermissions[mod.id] === opt.value
+                                  ? opt.activeCls
+                                  : 'bg-slate-50 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
@@ -1005,7 +1216,7 @@ export function ControlTowerSecurityTab({
                       minLength={ADMIN_MIN_PASSWORD_LENGTH}
                       value={profilePassword}
                       onChange={(e) => setProfilePassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
+                      placeholder={`Mínimo ${ADMIN_MIN_PASSWORD_LENGTH} caracteres`}
                       autoComplete="new-password"
                       className="w-full pl-3.5 pr-9 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:border-[#1D3557]"
                     />

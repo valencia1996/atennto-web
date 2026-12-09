@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getOrderBreakdown } from './utils/dispatchRouting';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   ATENNTO_CONNECTION_FEE_COP,
   ATENNTO_SESSION_STORAGE_KEY,
@@ -38,6 +39,7 @@ import {
   getZoneForPocket,
   hasValidUserSession,
   isBusinessPendingKyb,
+  isBusinessPubliclyActive,
   isCourierOperational,
   isOrderVeredal,
   isTransportEligibleForPackage,
@@ -113,7 +115,7 @@ import {
   CarrielDrawer,
   type CarrielCheckoutPayload,
 } from './components/CarrielDrawer';
-import { CourierAuthModal } from './components/CourierAuthModal';
+import { CourierLoginView } from './components/CourierLoginView';
 import { CourierDashboard } from './components/CourierDashboard';
 import { SuperadminDashboard } from './components/SuperadminDashboard';
 import { BuyerAccountView } from './components/BuyerAccountView';
@@ -123,6 +125,11 @@ import {
 } from './components/LegalTermsModal';
 import type { CreateDailyTagPayload } from './components/DailyTagsPanel';
 import { PushAlertToast } from './components/PushAlertToast';
+import {
+  MobileBottomTabBar,
+  type MobileTabId,
+} from './components/MobileBottomTabBar';
+import { AdminLoginView } from './components/AdminLoginView';
 import {
   MERCHANT_WOMPI_OFFERS,
   PLAN_DURATION_MS,
@@ -189,19 +196,37 @@ import {
   type UserPushSubscriptionRecord,
 } from './utils/webNotifications';
 import {
+  apiAdminRegisterCourier,
   apiBootstrapAdmin,
   apiBootstrapStatus,
+  apiConfirmOrderDelivery,
   apiCreateMerchant,
+  apiCreatePaymentIntent,
   apiDeleteMerchant,
   apiExportMerchants,
   apiFetchMerchants,
+  apiFetchSiteSettings,
   apiGetCurrentUser,
   apiImportMerchants,
   apiLoginUser,
   apiLogoutUser,
   apiRegisterUser,
+  apiSaveSiteSettings,
   apiUpdateMerchant,
 } from './utils/apiClient';
+import {
+  maskCourierPayoutAccount,
+  maskReceiverBankAccount,
+  maskSensitiveValue,
+  maskSessionBankAccount,
+} from './utils/piiMask';
+import {
+  SiteSettingsContext,
+  loadCachedSiteMediaSettings,
+  normalizeSiteMediaSettings,
+  saveCachedSiteMediaSettings,
+  type SiteMediaSettings,
+} from './utils/siteSettings';
 
 export type SpaView =
   | 'gateway_bienvenida'
@@ -296,7 +321,23 @@ const CLEAN_WORKSPACE_MIGRATION_KEY = 'atennto_prod_clean_slate_v1';
 
 function isAdminEntryPathname(pathname: string): boolean {
   const cleanPath = pathname.replace(/\/+$/, '').toLowerCase();
-  return cleanPath === '/admin' || cleanPath === '/torre-de-control';
+  return (
+    cleanPath === '/admin' ||
+    cleanPath === '/admin/login' ||
+    cleanPath.startsWith('/admin/') ||
+    cleanPath === '/torre-de-control'
+  );
+}
+
+function isCourierEntryLocation(pathname: string, search: string): boolean {
+  const cleanPath = pathname.replace(/\/+$/, '').toLowerCase();
+  const params = new URLSearchParams(search);
+  const acceso = (params.get('acceso') || '').trim().toLowerCase();
+  return (
+    cleanPath === '/mandadero' ||
+    cleanPath === '/mandadero/login' ||
+    acceso === 'mandadero'
+  );
 }
 
 function runOneTimeCleanWorkspaceReset() {
@@ -560,12 +601,22 @@ export default function App() {
     string | null
   >(null);
 
-  // Onboarding, Mandadero & Quote modals + COCO + Carriel + Nav drawer
+  // Onboarding & Quote modals + COCO + Carriel + Nav drawer + Rutas privadas /admin/login y /mandadero
+  const [adminLoginScreenOpen, setAdminLoginScreenOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? isAdminEntryPathname(window.location.pathname)
+      : false,
+  );
+  const [courierLoginScreenOpen, setCourierLoginScreenOpen] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined'
+        ? isCourierEntryLocation(window.location.pathname, window.location.search)
+        : false,
+  );
   const [modalState, setModalState] = useState<LeadModalState>({
     type: 'closed',
   });
   const [navMenuOpen, setNavMenuOpen] = useState(false);
-  const [courierModalOpen, setCourierModalOpen] = useState(false);
   const [carrielOpen, setCarrielOpen] = useState(false);
   const [carrielBounceTick, setCarrielBounceTick] = useState(0);
   const [cocoOpen, setCocoOpen] = useState(false);
@@ -638,16 +689,71 @@ export default function App() {
     };
   }, [dailyTags]);
 
-  // Sincronización inicial con el servidor SQLite (comercios, sesión JWT y estado de activación)
+  const [siteSettings, setSiteSettings] = useState<SiteMediaSettings>(() =>
+    loadCachedSiteMediaSettings(),
+  );
+
+  const handleSaveSiteSettings = async (
+    next: SiteMediaSettings,
+  ): Promise<{ ok: boolean; error?: string; savedLocallyOnly?: boolean }> => {
+    const normalized = normalizeSiteMediaSettings(next);
+    const res = await apiSaveSiteSettings(normalized);
+    const totalGalleryPhotos =
+      normalized.homeGalleries.hero.images.length +
+      normalized.homeGalleries.aquifue.images.length +
+      normalized.homeGalleries.ruraltech.images.length;
+
+    if (!res.ok) {
+      // Respaldo inmediato en localStorage cuando el servidor no responde o en sesión demo local
+      setSiteSettings(normalized);
+      saveCachedSiteMediaSettings(normalized);
+      appendAuditLog(
+        'edicion',
+        'Actualización Multimedia (Respaldo Local)',
+        'Portal público ATENNTO',
+        `${totalGalleryPhotos} foto(s) en Galería Portada y configuración visual guardadas en respaldo local.`,
+      );
+      return {
+        ok: true,
+        savedLocallyOnly: true,
+        error:
+          res.error ||
+          'Guardado en respaldo local del navegador. Inicia sesión con tu cuenta de Super Administrador para sincronizar con el servidor SQLite.',
+      };
+    }
+
+    const saved = normalizeSiteMediaSettings(res.settings ?? normalized);
+    setSiteSettings(saved);
+    saveCachedSiteMediaSettings(saved);
+    appendAuditLog(
+      'edicion',
+      'Actualización de Banners y Galería Portada',
+      'Portal público ATENNTO',
+      `${totalGalleryPhotos} foto(s) en Galería Portada, ${saved.promoBanners.length} banner(s) y ${Object.keys(saved.sectorThumbnails).length} miniatura(s) sincronizados en SQLite.`,
+    );
+    return { ok: true, savedLocallyOnly: false };
+  };
+
+  // Sincronización inicial con el servidor SQLite (comercios, sesión JWT, estado de activación y CMS visual)
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [merchantsRes, meRes, bootstrapRes] = await Promise.all([
-        apiFetchMerchants(),
-        apiGetCurrentUser(),
-        apiBootstrapStatus(),
-      ]);
+      const [merchantsRes, meRes, bootstrapRes, siteSettingsRes] =
+        await Promise.all([
+          apiFetchMerchants(),
+          apiGetCurrentUser(),
+          apiBootstrapStatus(),
+          apiFetchSiteSettings(),
+        ]);
       if (!active) return;
+
+      if (siteSettingsRes.ok && siteSettingsRes.settings) {
+        const normalizedMedia = normalizeSiteMediaSettings(
+          siteSettingsRes.settings,
+        );
+        setSiteSettings(normalizedMedia);
+        saveCachedSiteMediaSettings(normalizedMedia);
+      }
 
       if (merchantsRes.ok) {
         const serverMerchants = merchantsRes.merchants;
@@ -661,33 +767,102 @@ export default function App() {
         });
       }
 
-      if (bootstrapRes.ok && bootstrapRes.initialized) {
-        setAdminAuth((prev) =>
-          prev.system_initialized
-            ? prev
-            : { ...prev, system_initialized: true, inicializado: true },
+      if (bootstrapRes.ok) {
+        if (bootstrapRes.initialized) {
+          setAdminAuth((prev) =>
+            prev.system_initialized
+              ? prev
+              : { ...prev, system_initialized: true, inicializado: true },
+          );
+        } else {
+          try {
+            window.localStorage.removeItem(SYSTEM_INITIALIZED_STORAGE_KEY);
+            window.localStorage.removeItem(ADMIN_AUTH_STORAGE_KEY);
+            window.localStorage.removeItem(ADMIN_LOCKOUT_STORAGE_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+          setAdminAuth((prev) => ({
+            ...prev,
+            system_initialized: false,
+            inicializado: false,
+            passwordHash: '',
+            perfilesAdmin: [],
+          }));
+        }
+      }
+
+      // Limpiar cualquier rol viejo o correo de prueba degradado en localStorage
+      try {
+        ['atennto_admin_role', 'admin_role', 'rbac_role', 'atennto_rbac_role'].forEach(
+          (legacyKey) => window.localStorage.removeItem(legacyKey),
         );
+        const rawStoredSession = window.localStorage.getItem(
+          ATENNTO_SESSION_STORAGE_KEY,
+        );
+        if (rawStoredSession) {
+          const parsedSession = JSON.parse(rawStoredSession) as {
+            rol?: string | null;
+            email?: string | null;
+            displayName?: string | null;
+          };
+          if (
+            parsedSession?.rol === 'superadmin' &&
+            (parsedSession.email === 'demo@atennto.co' ||
+              (typeof parsedSession.displayName === 'string' &&
+                parsedSession.displayName.toUpperCase().includes('SOPORTE')))
+          ) {
+            const upgraded = normalizeUserSession({
+              ...parsedSession,
+              email: AUTHORIZED_ADMIN_EMAIL,
+              displayName: 'Super Administrador ATENNTO · SUPER_ADMIN',
+            });
+            window.localStorage.setItem(
+              ATENNTO_SESSION_STORAGE_KEY,
+              JSON.stringify(upgraded),
+            );
+            setUserSession(upgraded);
+          }
+        }
+      } catch {
+        // Ignore storage errors
       }
 
       if (meRes.ok && meRes.authenticated && meRes.user) {
         const srv = meRes.user;
         if (srv.role === 'superadmin') {
-          setUserSession((prev) =>
-            prev.rol === 'superadmin'
-              ? prev
-              : normalizeUserSession({
-                  id: srv.id,
-                  nombre: srv.name || 'Super Administrador ATENNTO',
-                  telefono: srv.phone || '',
-                  rol: 'superadmin',
-                  comercios: [],
-                  transporte: null,
-                  datosBancarios: null,
-                  role: 'superadmin',
-                  userId: srv.id,
-                  email: srv.email || '',
-                  displayName: `${srv.name || 'Super Administrador'} · SUPER_ADMIN`,
-                }),
+          if (srv.email) {
+            setAdminAuth((prev) => ({
+              ...prev,
+              system_initialized: true,
+              inicializado: true,
+              emailGerenteAutorizado: srv.email || prev.emailGerenteAutorizado,
+              masterAdmin: prev.masterAdmin
+                ? { ...prev.masterAdmin, email: srv.email, rol: 'SUPER_ADMIN' }
+                : {
+                    id: srv.id || 'superadmin-atennto',
+                    nombre: srv.name || 'Super Administrador ATENNTO',
+                    email: srv.email,
+                    telefono: srv.phone || '',
+                    rol: 'SUPER_ADMIN',
+                    createdAt: Date.now(),
+                  },
+            }));
+          }
+          setUserSession(
+            normalizeUserSession({
+              id: srv.id,
+              nombre: srv.name || 'Super Administrador ATENNTO',
+              telefono: srv.phone || '',
+              rol: 'superadmin',
+              comercios: [],
+              transporte: null,
+              datosBancarios: null,
+              role: 'superadmin',
+              userId: srv.id,
+              email: srv.email || AUTHORIZED_ADMIN_EMAIL,
+              displayName: `${srv.name || 'Super Administrador'} · SUPER_ADMIN`,
+            }),
           );
         }
       }
@@ -715,11 +890,19 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(orders));
+      const isCourierSession =
+        userSession.rol === 'mandadero' || Boolean(sessionCourierId);
+      const ordersToStore = isCourierSession
+        ? orders.map(({ deliveryPin: _pin, ...rest }) => rest)
+        : orders;
+      window.localStorage.setItem(
+        STORAGE_KEYS.orders,
+        JSON.stringify(ordersToStore),
+      );
     } catch {
       // Ignore storage errors
     }
-  }, [orders]);
+  }, [orders, userSession.rol, sessionCourierId]);
 
   useEffect(() => {
     try {
@@ -798,10 +981,14 @@ export default function App() {
 
   useEffect(() => {
     try {
-      const sanitizedCouriers = couriers.map(({ password: _pw, ...rest }) => ({
-        ...rest,
-        password: '',
-      }));
+      const sanitizedCouriers = couriers.map(
+        ({ password: _pw, payoutAccount, cedula, ...rest }) => ({
+          ...rest,
+          password: '',
+          cedula: cedula ? maskSensitiveValue(cedula) : cedula,
+          payoutAccount: maskCourierPayoutAccount(payoutAccount) ?? undefined,
+        }),
+      );
       window.localStorage.setItem(
         STORAGE_KEYS.couriers,
         JSON.stringify(sanitizedCouriers),
@@ -851,7 +1038,12 @@ export default function App() {
   useEffect(() => {
     try {
       if (hasValidUserSession(userSession)) {
-        const serialized = JSON.stringify(userSession);
+        const maskedBank = maskSessionBankAccount(userSession.datosBancarios);
+        const safeSession: UserSession = {
+          ...userSession,
+          datosBancarios: maskedBank,
+        };
+        const serialized = JSON.stringify(safeSession);
         window.localStorage.setItem(ATENNTO_SESSION_STORAGE_KEY, serialized);
         window.localStorage.setItem(STORAGE_KEYS.userSession, serialized);
       } else {
@@ -1788,10 +1980,11 @@ export default function App() {
 
     if (currentOwner) {
       const bizIds = ownerBusinesses.map((b) => b.id);
-      const bank =
+      const bank = maskReceiverBankAccount(
         selectedDashboardBusiness?.receiverAccount ??
-        ownerBusinesses[0]?.receiverAccount ??
-        null;
+          ownerBusinesses[0]?.receiverAccount ??
+          null,
+      );
       setUserSession((prev) => {
         const sameBiz =
           prev.comercios.length === bizIds.length &&
@@ -1836,7 +2029,7 @@ export default function App() {
         lat: currentCourier.lat,
         lng: currentCourier.lng,
       };
-      const nextBank = currentCourier.payoutAccount ?? null;
+      const nextBank = maskCourierPayoutAccount(currentCourier.payoutAccount);
       setUserSession((prev) => {
         if (
           prev.rol === 'mandadero' &&
@@ -1936,28 +2129,52 @@ export default function App() {
     [effectiveRole, triggerSecurityRedirect],
   );
 
-  // Guard de navegación por URL hash y ruta /admin (Protocolo de Activación Inicial o Login Oficial)
+  // Guard de navegación por URL hash, ruta /admin y ruta privada /mandadero (?acceso=mandadero)
   useEffect(() => {
     const enforceRouteGuard = () => {
       const isAdminPath = isAdminEntryPathname(window.location.pathname);
+      const isCourierPath = isCourierEntryLocation(
+        window.location.pathname,
+        window.location.search,
+      );
       const parsed = parseHashToSpaView(window.location.hash);
 
       if (isAdminPath || parsed === 'superadmin_dashboard') {
+        setCourierLoginScreenOpen(false);
         if (effectiveRoleRef.current === 'superadmin') {
+          setAdminLoginScreenOpen(false);
           if (currentViewRef.current !== 'superadmin_dashboard') {
             setCurrentView('superadmin_dashboard');
           }
           return;
         }
         setAdminAuth(loadAdminAuthState());
-        setModalState({
-          type: 'onboarding',
-          initialTab: 'login',
-          initialRole: 'superadmin',
-        });
+        setAdminLoginScreenOpen(true);
+        try {
+          if (window.location.pathname !== '/admin/login') {
+            window.history.replaceState(null, '', '/admin/login');
+          }
+        } catch {
+          // Ignore history errors
+        }
         return;
       }
 
+      setAdminLoginScreenOpen(false);
+
+      if (isCourierPath || parsed === 'mandadero') {
+        if (effectiveRoleRef.current === 'mandadero') {
+          setCourierLoginScreenOpen(false);
+          if (currentViewRef.current !== 'mandadero') {
+            setCurrentView('mandadero');
+          }
+          return;
+        }
+        setCourierLoginScreenOpen(true);
+        return;
+      }
+
+      setCourierLoginScreenOpen(false);
       if (!parsed) return;
       if (!canRoleAccessView(parsed, effectiveRoleRef.current)) {
         triggerSecurityRedirect(
@@ -1979,22 +2196,40 @@ export default function App() {
     };
   }, [triggerSecurityRedirect]);
 
-  // Verificación única al montar: detecta /admin o hash protegido
+  // Verificación única al montar: detecta /admin, /mandadero (?acceso=mandadero) o hash protegido
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const isAdminPath = isAdminEntryPathname(window.location.pathname);
+    const isCourierPath = isCourierEntryLocation(
+      window.location.pathname,
+      window.location.search,
+    );
     const initialParsed = parseHashToSpaView(window.location.hash);
 
     if (isAdminPath || initialParsed === 'superadmin_dashboard') {
       if (effectiveRoleRef.current === 'superadmin') {
+        setAdminLoginScreenOpen(false);
         setCurrentView('superadmin_dashboard');
       } else {
         setAdminAuth(loadAdminAuthState());
-        setModalState({
-          type: 'onboarding',
-          initialTab: 'login',
-          initialRole: 'superadmin',
-        });
+        setAdminLoginScreenOpen(true);
+        try {
+          if (window.location.pathname !== '/admin/login') {
+            window.history.replaceState(null, '', '/admin/login');
+          }
+        } catch {
+          // Ignore history errors
+        }
+      }
+      return;
+    }
+
+    if (isCourierPath || initialParsed === 'mandadero') {
+      if (effectiveRoleRef.current === 'mandadero') {
+        setCourierLoginScreenOpen(false);
+        setCurrentView('mandadero');
+      } else {
+        setCourierLoginScreenOpen(true);
       }
       return;
     }
@@ -2010,15 +2245,40 @@ export default function App() {
     }
   }, [triggerSecurityRedirect]);
 
-  // Sincronizar URL hash con la vista autorizada actual (sin sobrescribir anclas internas del directorio ni /admin)
+  // Sincronizar URL con la vista autorizada actual (/admin/* y /mandadero/* sin hash)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (
-      currentView === 'superadmin_dashboard' &&
-      isAdminEntryPathname(window.location.pathname)
-    ) {
+    if (adminLoginScreenOpen || courierLoginScreenOpen) return;
+
+    if (currentView === 'superadmin_dashboard') {
+      try {
+        if (
+          !window.location.pathname.startsWith('/admin') ||
+          window.location.pathname === '/admin/login' ||
+          window.location.hash
+        ) {
+          window.history.replaceState(null, '', '/admin');
+        }
+      } catch {
+        // Ignore history errors
+      }
       return;
     }
+
+    if (currentView === 'mandadero') {
+      try {
+        if (
+          !window.location.pathname.startsWith('/mandadero') ||
+          window.location.hash
+        ) {
+          window.history.replaceState(null, '', '/mandadero');
+        }
+      } catch {
+        // Ignore history errors
+      }
+      return;
+    }
+
     const expectedHash = SPA_VIEW_TO_HASH[currentView];
     const currentHash = window.location.hash;
     const isDirectoryAnchor =
@@ -2028,6 +2288,17 @@ export default function App() {
         currentHash === '#asesoria' ||
         currentHash === '#agencia-software' ||
         currentHash === '#planes');
+    if (
+      window.location.pathname.startsWith('/admin') ||
+      window.location.pathname.startsWith('/mandadero')
+    ) {
+      try {
+        window.history.replaceState(null, '', `/${expectedHash}`);
+      } catch {
+        // Ignore
+      }
+      return;
+    }
     if (!isDirectoryAnchor && currentHash !== expectedHash) {
       try {
         window.history.replaceState(null, '', expectedHash);
@@ -2035,7 +2306,7 @@ export default function App() {
         // Ignore history errors
       }
     }
-  }, [currentView]);
+  }, [currentView, adminLoginScreenOpen, courierLoginScreenOpen]);
 
   useEffect(() => {
     if (!currentOwner) {
@@ -2067,14 +2338,13 @@ export default function App() {
   }, [currentCourier, currentView, triggerSecurityRedirect]);
 
   useEffect(() => {
+    if (isSuperadmin) {
+      setAdminLoginScreenOpen(false);
+    }
     if (!isSuperadmin && currentView === 'superadmin_dashboard') {
       setCurrentView('directorio');
       setAdminAuth(loadAdminAuthState());
-      setModalState({
-        type: 'onboarding',
-        initialTab: 'login',
-        initialRole: 'superadmin',
-      });
+      setAdminLoginScreenOpen(true);
     }
   }, [isSuperadmin, currentView]);
 
@@ -2101,7 +2371,7 @@ export default function App() {
       setCarrielOpen(false);
       setCocoOpen(false);
       setModalState({ type: 'closed' });
-      setCourierModalOpen(false);
+      setCourierLoginScreenOpen(false);
       setUserSession(buildEmptyUserSession());
       setCurrentView('directorio');
       setSecurityNotice(
@@ -2252,8 +2522,8 @@ export default function App() {
 
   // Espacio destacado de publicidad general ATENNTO: Padrino y Socio rotados equitativamente en su nivel
   const featuredAds = useMemo(() => {
-    const activeBusinesses = businesses.filter(
-      (b) => (b.publicStatus ?? 'activo') === 'activo',
+    const activeBusinesses = businesses.filter((b) =>
+      isBusinessPubliclyActive(b),
     );
     const padrinos = rotateArray(
       activeBusinesses.filter((b) => b.plan === 'padrino'),
@@ -2269,7 +2539,7 @@ export default function App() {
   const availableCategories = useMemo(() => {
     const set = new Set<string>();
     for (const item of businesses) {
-      if ((item.publicStatus ?? 'activo') !== 'activo') continue;
+      if (!isBusinessPubliclyActive(item)) continue;
       if (selectedSector !== 'Todos' && item.sector !== selectedSector) {
         continue;
       }
@@ -2287,7 +2557,7 @@ export default function App() {
     const normalizedQuery = normalizeText(searchQuery.trim());
 
     const matched = businesses.filter((item) => {
-      if ((item.publicStatus ?? 'activo') !== 'activo') {
+      if (!isBusinessPubliclyActive(item)) {
         return false;
       }
       if (selectedSector !== 'Todos' && item.sector !== selectedSector) {
@@ -2407,7 +2677,9 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleRegisterOwnerAndBusiness = (payload: RegisterOwnerPayload) => {
+  const handleRegisterOwnerAndBusiness = async (
+    payload: RegisterOwnerPayload,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const duplicate = owners.some(
       (o) => o.email.toLowerCase() === payload.ownerEmail.toLowerCase(),
     );
@@ -2423,7 +2695,35 @@ export default function App() {
     const waPhone = cleanPhone.startsWith('57')
       ? cleanPhone
       : `57${cleanPhone}`;
-    const newOwnerId = `owner-${Date.now()}`;
+
+    if (!payload.legalConsentAccepted) {
+      return {
+        ok: false,
+        error:
+          'Debes aceptar la autorización de Habeas Data (Ley 1581 de 2012) y los Términos de Afiliación para continuar.',
+      };
+    }
+
+    const reg = await apiRegisterUser({
+      role: 'owner',
+      name: payload.ownerName,
+      email: payload.ownerEmail,
+      phone: cleanPhone,
+      password: payload.ownerPassword,
+      accepted: true,
+      legalConsentAccepted: true,
+      consent_type: 'merchant_kyb',
+    });
+    if (!reg.ok || !reg.user) {
+      return {
+        ok: false,
+        error:
+          reg.error ||
+          'No fue posible registrar tu cuenta en el servidor. Intenta nuevamente.',
+      };
+    }
+
+    const newOwnerId = reg.user.id;
     const slug = normalizeText(payload.businessName)
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
@@ -2434,7 +2734,7 @@ export default function App() {
       nombre: payload.ownerName,
       telefono: cleanPhone,
       email: payload.ownerEmail,
-      password: payload.ownerPassword,
+      password: '',
     };
 
     const baseCoords = getBusinessCoordinates({ id: newBizId });
@@ -2458,31 +2758,21 @@ export default function App() {
       descripcion: `Comercio local de ${payload.businessSector} ubicado en ${payload.businessAddress}, Cisneros.`,
     };
 
-    setOwners((prev) => [...prev, newOwner]);
-    setBusinesses((prev) => [newBusiness, ...prev]);
+    const merchantRes = await apiCreateMerchant(newBusiness, {
+      accepted: true,
+    });
+    const savedBusiness = merchantRes.ok && merchantRes.merchant
+      ? merchantRes.merchant
+      : newBusiness;
 
-    void (async () => {
-      const reg = await apiRegisterUser({
-        role: 'owner',
-        name: newOwner.nombre,
-        email: newOwner.email,
-        phone: newOwner.telefono,
-        password: payload.ownerPassword,
-        merchant_id: newBizId,
-      });
-      if (reg.ok) {
-        await apiCreateMerchant({
-          ...newBusiness,
-          ownerId: reg.user?.id || newOwnerId,
-        });
-      }
-    })();
+    setOwners((prev) => [...prev, newOwner]);
+    setBusinesses((prev) => [savedBusiness, ...prev]);
 
     appendAuditLog(
       'estado',
       'Nueva solicitud comercial (pendiente de aprobación)',
-      newBusiness.nombre,
-      `Modalidad ${payload.kyb?.modality === 'formal' ? `Formal · NIT ${payload.kyb?.nit || 'N/A'}` : `Tradicional · C.C. ${payload.kyb?.ownerCedula || 'N/A'}`}. Estado inicial: pendiente_aprobacion (oculto del directorio público hasta validación gerencial).`,
+      savedBusiness.nombre,
+      `Modalidad ${payload.kyb?.modality === 'formal' ? `Formal · NIT ${maskSensitiveValue(payload.kyb?.nit) || 'N/A'}` : `Tradicional · C.C. ${maskSensitiveValue(payload.kyb?.ownerCedula) || 'N/A'}`}. Estado inicial: pendiente_aprobacion (oculto del directorio público hasta validación gerencial).`,
     );
     setSessionOwnerId(newOwnerId);
     setUserSession(
@@ -2491,7 +2781,7 @@ export default function App() {
         nombre: newOwner.nombre,
         telefono: newOwner.telefono,
         rol: 'comerciante',
-        comercios: [newBizId],
+        comercios: [savedBusiness.id],
         transporte: null,
         datosBancarios: null,
         role: 'owner',
@@ -2500,7 +2790,7 @@ export default function App() {
         displayName: newOwner.nombre,
       }),
     );
-    setSelectedBusinessId(newBizId);
+    setSelectedBusinessId(savedBusiness.id);
     setModalState({ type: 'closed' });
     setDashboardTab('ficha');
     setCurrentView('panel');
@@ -2781,6 +3071,7 @@ export default function App() {
     email: string;
     telefono?: string;
     cargo: AdminProfileRole;
+    permissions?: import('./utils/adminSecurity').AdminPermissionsMap;
     password: string;
   }): Promise<{
     ok: boolean;
@@ -2809,6 +3100,7 @@ export default function App() {
       email: payload.email,
       telefono: payload.telefono,
       cargo: payload.cargo,
+      permissions: payload.permissions,
       passwordHash,
       createdBy:
         userSession.email ||
@@ -2826,9 +3118,27 @@ export default function App() {
       'credenciales',
       'Nuevo acceso de equipo ATENNTO creado',
       `${result.profile.nombre} (${identifier})`,
-      `Rol asignado: ${ADMIN_PROFILE_ROLE_META[result.profile.cargo].label}. Credencial cifrada con SHA-256.`,
+      `Rol asignado: ${ADMIN_PROFILE_ROLE_META[result.profile.cargo].label}. Credencial cifrada con SHA-256 y matriz RBAC guardada.`,
     );
     return { ok: true, profile: result.profile };
+  };
+
+  const handleUpdateAdminProfilePermissions = (
+    profileId: string,
+    permissions: import('./utils/adminSecurity').AdminPermissionsMap,
+  ) => {
+    if (!canCurrentAdminManageProfiles()) return;
+    const result = updateDelegatedAdminProfile(profileId, { permissions });
+    if (!result.ok) return;
+    setAdminAuth(result.state);
+    const identifier =
+      result.profile.email || result.profile.telefono || result.profile.nombre;
+    appendAuditLog(
+      'credenciales',
+      'Permisos RBAC actualizados',
+      `${result.profile.nombre} (${identifier})`,
+      'El Super Administrador actualizó los permisos granulares por módulo (RBAC) de este colaborador.',
+    );
   };
 
   const handleToggleAdminProfileActive = (
@@ -2965,7 +3275,9 @@ export default function App() {
             rol: 'comerciante',
             comercios: ownerBizList.map((b) => b.id),
             transporte: null,
-            datosBancarios: ownerBizList[0]?.receiverAccount ?? null,
+            datosBancarios: maskReceiverBankAccount(
+              ownerBizList[0]?.receiverAccount ?? null,
+            ),
             role: 'owner',
             userId: matchedOwner.id,
             email: matchedOwner.email,
@@ -3017,7 +3329,9 @@ export default function App() {
               lat: resolvedCourier.lat,
               lng: resolvedCourier.lng,
             },
-            datosBancarios: resolvedCourier.payoutAccount ?? null,
+            datosBancarios: maskCourierPayoutAccount(
+              resolvedCourier.payoutAccount ?? null,
+            ),
             role: 'courier',
             userId: resolvedCourier.id,
             email: resolvedCourier.email,
@@ -3071,244 +3385,29 @@ export default function App() {
       return { ok: true };
     }
 
-    const persistedAdminAuth = loadAdminAuthState();
-    const matchesMasterAdmin = matchesMasterAdminIdentifier(
-      persistedAdminAuth,
-      rawId,
-    );
-    const matchedStaffProfile = findStaffProfileByIdentifier(
-      persistedAdminAuth,
-      rawId,
-    );
-
-    // Respaldo local para perfiles delegados de staff y cuentas creadas antes de migrar
-    if (
-      payload.role === 'superadmin' ||
-      matchesMasterAdmin ||
-      Boolean(matchedStaffProfile)
-    ) {
-      if (getAdminAuthMode(persistedAdminAuth) === 'modo_setup_inicial') {
-        setAdminAuth(persistedAdminAuth);
+    // Autenticación estricta en servidor (POST /api/auth/login): sin fallback local SHA-256.
+    if (payload.role === 'superadmin') {
+      const nextLock = recordAdminFailedAttempt();
+      if (nextLock.lockedUntil > Date.now()) {
         return {
           ok: false,
-          error:
-            serverLogin.error ||
-            'El sistema aún no está inicializado. Completa el Protocolo de Activación Inicial del Super Administrador.',
+          error: `3 intentos fallidos consecutivos. Acceso bloqueado por 10 minutos (${formatLockoutRemaining(nextLock.lockedUntil)} restantes).`,
         };
       }
-
-      const lockout = getAdminLockoutState();
-      if (lockout.lockedUntil > Date.now()) {
-        return {
-          ok: false,
-          error: `Acceso a Torre de Control bloqueado temporalmente (10 min) tras 3 intentos fallidos. Intenta de nuevo en ${formatLockoutRemaining(lockout.lockedUntil)}.`,
-        };
-      }
-
-      if (matchedStaffProfile && !matchedStaffProfile.activo) {
-        return {
-          ok: false,
-          error:
-            'Tu cuenta de equipo se encuentra suspendida por el Super Administrador de ATENNTO.',
-        };
-      }
-
-      const providedHash = await sha256Hex(password);
-
-      if (
-        matchesMasterAdmin &&
-        constantTimeEqual(providedHash, persistedAdminAuth.passwordHash)
-      ) {
-        resetAdminLockoutState();
-        setAdminAuth(persistedAdminAuth);
-        const master = persistedAdminAuth.masterAdmin;
-        openSuperadminSession(
-          master
-            ? {
-                id: master.id,
-                nombre: master.nombre,
-                email: master.email,
-                telefono: master.telefono,
-                displayName: `${master.nombre} · SUPER_ADMIN`,
-              }
-            : undefined,
-        );
-        return { ok: true };
-      }
-
-      if (
-        matchedStaffProfile &&
-        matchedStaffProfile.activo &&
-        constantTimeEqual(providedHash, matchedStaffProfile.passwordHash)
-      ) {
-        resetAdminLockoutState();
-        setAdminAuth(persistedAdminAuth);
-        openSuperadminSession({
-          id: matchedStaffProfile.id,
-          nombre: matchedStaffProfile.nombre,
-          email:
-            matchedStaffProfile.email || matchedStaffProfile.telefono || '',
-          telefono: matchedStaffProfile.telefono,
-          displayName: `${matchedStaffProfile.nombre} · ${ADMIN_PROFILE_ROLE_META[matchedStaffProfile.cargo].shortLabel}`,
-        });
-        return { ok: true };
-      }
-
-      if (
-        payload.role === 'superadmin' ||
-        matchesMasterAdmin ||
-        Boolean(matchedStaffProfile)
-      ) {
-        const nextLock = recordAdminFailedAttempt();
-        if (nextLock.lockedUntil > Date.now()) {
-          return {
-            ok: false,
-            error: `3 intentos fallidos consecutivos. Acceso bloqueado por 10 minutos (${formatLockoutRemaining(nextLock.lockedUntil)} restantes).`,
-          };
-        }
-        const left = Math.max(
-          0,
-          ADMIN_MAX_FAILED_ATTEMPTS - nextLock.failedAttempts,
-        );
-        return {
-          ok: false,
-          error: `Credenciales de Torre de Control inválidas. Restan ${left} intento(s) antes del bloqueo de 10 minutos.`,
-        };
-      }
-    }
-
-    if (payload.role === 'owner') {
-      const match = owners.find((o) => {
-        const ownerPhone = o.telefono.replace(/\D/g, '');
-        const idMatches =
-          o.email.toLowerCase() === normalizedEmail ||
-          (cleanPhone.length >= 7 &&
-            ownerPhone.length >= 7 &&
-            (ownerPhone === cleanPhone ||
-              `57${ownerPhone}` === cleanPhone ||
-              ownerPhone === `57${cleanPhone}`));
-        return idMatches && o.password === password;
-      });
-      if (!match) {
-        return {
-          ok: false,
-          error:
-            'Correo/teléfono o contraseña de comerciante incorrectos. Verifica tus datos.',
-        };
-      }
-      setSessionCourierId(null);
-      setSessionBuyerId(null);
-      setSessionOwnerId(match.id);
-      const ownerBizList = businesses.filter((b) => b.ownerId === match.id);
-      setUserSession(
-        normalizeUserSession({
-          id: match.id,
-          nombre: match.nombre,
-          telefono: match.telefono,
-          rol: 'comerciante',
-          comercios: ownerBizList.map((b) => b.id),
-          transporte: null,
-          datosBancarios: ownerBizList[0]?.receiverAccount ?? null,
-          role: 'owner',
-          userId: match.id,
-          email: match.email,
-          displayName: match.nombre,
-        }),
-      );
-      const firstBiz = businesses.find((b) => b.ownerId === match.id);
-      setSelectedBusinessId(firstBiz?.id ?? null);
-      setModalState({ type: 'closed' });
-      setDashboardTab('ficha');
-      setCurrentView('panel');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return { ok: true };
-    }
-
-    if (payload.role === 'courier') {
-      const match = couriers.find((c) => {
-        const cPhone = c.telefono.replace(/\D/g, '');
-        const idMatches =
-          c.email.toLowerCase() === normalizedEmail ||
-          (cleanPhone.length >= 7 &&
-            (cPhone === cleanPhone || `57${cPhone}` === cleanPhone));
-        return idMatches && c.password === password;
-      });
-      if (!match) {
-        return {
-          ok: false,
-          error:
-            'Correo/teléfono o contraseña de mandadero incorrectos. Verifica tus datos.',
-        };
-      }
-      setSessionOwnerId(null);
-      setSessionBuyerId(null);
-      setSessionCourierId(match.id);
-      setUserSession(
-        normalizeUserSession({
-          id: match.id,
-          nombre: match.nombre,
-          telefono: match.telefono,
-          rol: 'mandadero',
-          comercios: [],
-          transporte: {
-            tipo: match.transportMode,
-            placa: match.placa,
-            estado: match.inService ? 'activo' : 'inactivo',
-            lat: match.lat,
-            lng: match.lng,
-          },
-          datosBancarios: match.payoutAccount ?? null,
-          role: 'courier',
-          userId: match.id,
-          email: match.email,
-          displayName: match.nombre,
-        }),
-      );
-      setModalState({ type: 'closed' });
-      setCurrentView('mandadero');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return { ok: true };
-    }
-
-    // Comprador / Vecino
-    const buyerMatch = buyers.find((b) => {
-      const bPhone = b.whatsapp.replace(/\D/g, '');
-      const idMatches =
-        (b.email && b.email.toLowerCase() === normalizedEmail) ||
-        (cleanPhone.length >= 7 &&
-          (bPhone === cleanPhone || `57${bPhone}` === cleanPhone));
-      return idMatches && b.password === password;
-    });
-
-    if (!buyerMatch) {
       return {
         ok: false,
         error:
-          'Teléfono/correo o contraseña de comprador incorrectos. Verifica tus datos.',
+          serverLogin.error ||
+          'Credenciales de Torre de Control inválidas. Verifica tu correo y contraseña.',
       };
     }
 
-    setSessionOwnerId(null);
-    setSessionCourierId(null);
-    setSessionBuyerId(buyerMatch.id);
-    setUserSession(
-      normalizeUserSession({
-        id: buyerMatch.id,
-        nombre: buyerMatch.nombre,
-        telefono: buyerMatch.whatsapp,
-        rol: 'comprador',
-        comercios: [],
-        transporte: null,
-        datosBancarios: null,
-        role: 'buyer',
-        userId: buyerMatch.id,
-        email: buyerMatch.email ?? buyerMatch.whatsapp,
-        displayName: buyerMatch.nombre,
-      }),
-    );
-    setModalState({ type: 'closed' });
-    setCurrentView('directorio');
-    return { ok: true };
+    return {
+      ok: false,
+      error:
+        serverLogin.error ||
+        'Correo/teléfono o contraseña incorrectos. Verifica tus credenciales.',
+    };
   };
 
   const handleResetOperationalHistory = () => {
@@ -3353,7 +3452,9 @@ export default function App() {
     );
   };
 
-  const handleRegisterBuyerFromModal = (payload: RegisterBuyerPayload) => {
+  const handleRegisterBuyerFromModal = async (
+    payload: RegisterBuyerPayload,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const cleanPhone = payload.whatsapp.replace(/\D/g, '');
     const duplicate = buyers.some(
       (b) => b.whatsapp.replace(/\D/g, '') === cleanPhone,
@@ -3365,23 +3466,44 @@ export default function App() {
           'Ya existe un comprador con ese WhatsApp. Ingresa desde Iniciar Sesión.',
       };
     }
+
+    if (!payload.legalConsentAccepted) {
+      return {
+        ok: false,
+        error:
+          'Debes aceptar la Política de Tratamiento de Datos Personales (Ley 1581 de 2012) para crear tu cuenta.',
+      };
+    }
+
+    const reg = await apiRegisterUser({
+      role: 'buyer',
+      name: payload.nombre,
+      email: payload.email,
+      phone: payload.whatsapp,
+      password: payload.password,
+      accepted: true,
+      legalConsentAccepted: true,
+      consent_type: 'buyer_lead',
+    });
+    if (!reg.ok || !reg.user) {
+      return {
+        ok: false,
+        error:
+          reg.error ||
+          'No fue posible completar el registro en el servidor. Intenta nuevamente.',
+      };
+    }
+
     const newBuyer: BuyerRecord = {
-      id: `buyer-${Date.now()}`,
+      id: reg.user.id,
       nombre: payload.nombre,
       whatsapp: payload.whatsapp,
       email: payload.email,
       vereda: payload.vereda,
       direccion: payload.direccion,
-      password: payload.password,
+      password: '',
     };
     setBuyers((prev) => [newBuyer, ...prev]);
-    void apiRegisterUser({
-      role: 'buyer',
-      name: newBuyer.nombre,
-      email: newBuyer.email,
-      phone: newBuyer.whatsapp,
-      password: payload.password,
-    });
     setSessionOwnerId(null);
     setSessionCourierId(null);
     setSessionBuyerId(newBuyer.id);
@@ -3438,7 +3560,7 @@ export default function App() {
     };
 
     setBusinesses((prev) => [created, ...prev]);
-    void apiCreateMerchant(created);
+    void apiCreateMerchant(created, { accepted: true });
     appendAuditLog(
       'estado',
       'Nuevo comercio registrado (pendiente de aprobación)',
@@ -4637,22 +4759,38 @@ export default function App() {
   );
 
   const handlePayMerchantOffer = useCallback(
-    (businessId: string, offerId: MerchantWompiOffer['id']) => {
+    async (businessId: string, offerId: MerchantWompiOffer['id']) => {
       const offer = MERCHANT_WOMPI_OFFERS.find((o) => o.id === offerId);
       const biz = businesses.find((b) => b.id === businessId);
       if (!offer || !biz) return;
 
-      const prefix = offer.planTarget ? 'AT-PLAN-' : 'AT-AUD-';
-      const reference = `${prefix}${biz.id}-${Date.now()}`;
+      const intentRes = await apiCreatePaymentIntent({
+        flowType: offer.tipoFlujo,
+        entityId: biz.id,
+        offerId: offer.id,
+      });
+
+      if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
+        showWompiBanner(
+          'error',
+          intentRes.error ||
+            'No fue posible generar la intención de pago firmada en el servidor. Verifica tu sesión e intenta de nuevo.',
+        );
+        return;
+      }
+
+      const reference = intentRes.reference;
+      const officialAmount = intentRes.amountCop;
 
       handleLaunchWompiPayment({
-        amountCop: offer.precio,
-        subtotalBaseCop: offer.precio,
+        amountCop: officialAmount,
+        subtotalBaseCop: officialAmount,
         reference,
-        concepto: `${offer.shortTitle} — ${biz.nombre}`,
+        concepto: intentRes.concept || `${offer.shortTitle} — ${biz.nombre}`,
         tipoFlujo: offer.tipoFlujo,
         entidadId: biz.id,
         entidadNombre: biz.nombre,
+        integritySignature: intentRes.integrity ?? null,
         onResult: (status, savedTx) => {
           if (status === 'APPROVED') {
             if (offer.planTarget) {
@@ -4724,64 +4862,65 @@ export default function App() {
   );
 
   const handleRechargeCourierCredit = useCallback(
-    (courierId: string, amountCop: number) => {
+    async (courierId: string, amountCop: number) => {
       const courier = couriers.find((c) => c.id === courierId);
       if (!courier || amountCop <= 0) return;
 
-      const reference = `AT-MAND-${courier.id}-${Date.now()}`;
-      handleLaunchWompiPayment({
+      const intentRes = await apiCreatePaymentIntent({
+        flowType: 'recarga_mandadero',
+        entityId: courier.id,
         amountCop,
-        subtotalBaseCop: amountCop,
+      });
+
+      if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
+        showWompiBanner(
+          'error',
+          intentRes.error ||
+            'No fue posible generar la intención de recarga firmada en el servidor. Verifica tu sesión e intenta de nuevo.',
+        );
+        return;
+      }
+
+      const reference = intentRes.reference;
+      const officialAmount = intentRes.amountCop;
+
+      handleLaunchWompiPayment({
+        amountCop: officialAmount,
+        subtotalBaseCop: officialAmount,
         reference,
-        concepto: `Recarga Cupo Mandadero Aquí Fue — ${courier.nombre}`,
+        concepto:
+          intentRes.concept ||
+          `Recarga Cupo Mandadero Aquí Fue — ${courier.nombre}`,
         tipoFlujo: 'recarga_mandadero',
         entidadId: courier.id,
         entidadNombre: courier.nombre,
+        integritySignature: intentRes.integrity ?? null,
         onResult: (status, savedTx) => {
-          if (status === 'APPROVED') {
-            setCouriers((prev) =>
-              prev.map((c) =>
-                c.id === courier.id
-                  ? {
-                      ...c,
-                      operationalCreditBalance:
-                        (c.operationalCreditBalance ?? 0) + amountCop,
-                    }
-                  : c,
-              ),
-            );
-            setCourierTransactions((prev) => [
-              {
-                id: `ctx-wmp-${Date.now()}`,
-                courierId: courier.id,
-                type: 'freight_release',
-                concept: `Recarga de cupo de trabajo vía Wompi (${savedTx.id})`,
-                amount: amountCop,
-                status: 'Disponible',
-                createdAt: 'Ahora mismo',
-              },
-              ...prev,
-            ]);
+          if (status === 'APPROVED' || status === 'PENDING') {
+            // Sin mutación optimista: el saldo operativo solo se acredita cuando
+            // el webhook verificado de Wompi confirma la recarga en el servidor.
             appendAuditLog(
               'mandadero',
-              'Recarga de Cupo Mandadero (Wompi)',
+              'Recarga de Cupo Mandadero en verificación (Wompi)',
               courier.nombre,
-              `Saldo operativo incrementado en ${formatCop(amountCop)} · Tx ${savedTx.id}.`,
+              `Pago ${formatCop(officialAmount)} recibido por widget (${status}) · Ref ${reference} (${savedTx.id}). Esperando confirmación oficial del webhook.`,
             );
             showWompiBanner(
               'success',
-              `Cupo recargado al instante: +${formatCop(amountCop)} acreditados a ${courier.nombre} (${savedTx.id}).`,
+              `Verificando confirmación con Wompi... Ref ${reference}. Tu recarga de ${formatCop(officialAmount)} se acreditará al confirmarse el webhook del servidor.`,
             );
+            void apiGetCurrentUser();
+            void apiFetchMerchants();
           } else {
             appendAuditLog(
               'mandadero',
               'Recarga de Cupo Mandadero Rechazada',
               courier.nombre,
-              `Intento de recarga ${formatCop(amountCop)} rechazado (${status}) · Ref ${reference}.`,
+              `Intento de recarga ${formatCop(officialAmount)} rechazado (${status}) · Ref ${reference}.`,
             );
             showWompiBanner(
               'error',
-              `La recarga de ${formatCop(amountCop)} fue rechazada (${status}). Tu saldo operativo no cambió.`,
+              `La recarga de ${formatCop(officialAmount)} fue rechazada (${status}). Tu saldo operativo no cambió.`,
             );
           }
         },
@@ -4820,6 +4959,7 @@ export default function App() {
         couriers,
         wompiConfig,
         wompiTransactions,
+        siteSettings,
       },
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -4837,9 +4977,9 @@ export default function App() {
       'credenciales',
       'Respaldo Maestro JSON Descargado',
       `${serverMerchants.length} comercios · ${orders.length} órdenes`,
-      `Exportación estructurada desde ${serverExport.ok ? 'base de datos SQLite del servidor' : 'estado local'}.`,
+      `Exportación estructurada (incluye Galería Portada y medios) desde ${serverExport.ok ? 'base de datos SQLite del servidor' : 'estado local'}.`,
     );
-  }, [businesses, orders, couriers, wompiConfig, wompiTransactions]);
+  }, [businesses, orders, couriers, wompiConfig, wompiTransactions, siteSettings]);
 
   const handleImportMasterBackup = useCallback(
     (rawJson: string): { ok: boolean; message: string } => {
@@ -4856,6 +4996,7 @@ export default function App() {
         couriers: inCouriers,
         wompiConfig: inCfg,
         wompiTransactions: inTx,
+        siteSettings: inSiteSettings,
       } = validation.data;
       const summaryParts: string[] = [];
 
@@ -4899,6 +5040,15 @@ export default function App() {
         );
         setWompiTransactions(validTx);
         summaryParts.push(`${validTx.length} transacciones Wompi`);
+      }
+      if (inSiteSettings) {
+        const restoredMedia = normalizeSiteMediaSettings(
+          inSiteSettings as Partial<SiteMediaSettings>,
+        );
+        setSiteSettings(restoredMedia);
+        saveCachedSiteMediaSettings(restoredMedia);
+        void apiSaveSiteSettings(restoredMedia);
+        summaryParts.push('Galería Portada y configuración visual');
       }
 
       const detail =
@@ -5221,7 +5371,7 @@ export default function App() {
       orderId,
       customerName: targetOrder.customerName,
       score,
-      comment,
+      comment: comment ?? '',
       createdAt: 'Hoy',
     };
 
@@ -5235,9 +5385,31 @@ export default function App() {
     businessId: string,
     receiverAccount: ReceiverBankAccount,
   ) => {
+    const targetBiz = businesses.find((b) => b.id === businessId);
+    const maskedAccount =
+      maskReceiverBankAccount(receiverAccount) ?? receiverAccount;
     setBusinesses((prev) =>
-      prev.map((b) => (b.id === businessId ? { ...b, receiverAccount } : b)),
+      prev.map((b) =>
+        b.id === businessId ? { ...b, receiverAccount: maskedAccount } : b,
+      ),
     );
+    if (targetBiz) {
+      void apiUpdateMerchant({
+        ...targetBiz,
+        receiverAccount,
+      }).then((res) => {
+        if (res.ok && res.merchant?.receiverAccount) {
+          const serverMasked =
+            maskReceiverBankAccount(res.merchant.receiverAccount) ??
+            maskedAccount;
+          setBusinesses((prev) =>
+            prev.map((b) =>
+              b.id === businessId ? { ...b, receiverAccount: serverMasked } : b,
+            ),
+          );
+        }
+      });
+    }
   };
 
   const handleSaveBillingConfig = (
@@ -5252,7 +5424,7 @@ export default function App() {
   const handleRequestBankTransfer = (businessId: string, amount: number) => {
     const biz = businesses.find((b) => b.id === businessId);
     const bankLabel = biz?.receiverAccount
-      ? `${biz.receiverAccount.bank} (${biz.receiverAccount.accountNumber})`
+      ? `${biz.receiverAccount.bank} (${maskSensitiveValue(biz.receiverAccount.accountNumber)})`
       : 'Cuenta registrada';
 
     const payoutTx: WalletTransaction = {
@@ -5308,119 +5480,86 @@ export default function App() {
       navigateToView('mandadero');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      setCourierModalOpen(true);
+      setCourierLoginScreenOpen(true);
     }
   };
 
-  const handleRegisterCourier = (courier: CourierRecord) => {
+  /** Alta exclusiva de mandaderos desde la Torre de Control (Super Admin). */
+  const handleAdminCreateCourier = async (
+    courier: CourierRecord,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isSuperadmin) {
+      return {
+        ok: false,
+        error:
+          'Solo el Super Administrador en la Torre de Control puede crear perfiles de mandadero.',
+      };
+    }
+
     const duplicate = couriers.some(
       (c) => c.email.toLowerCase() === courier.email.toLowerCase(),
     );
     if (duplicate) {
       return {
         ok: false,
+        error: 'Ya existe un mandadero registrado con ese correo electrónico.',
+      };
+    }
+
+    const reg = await apiAdminRegisterCourier({
+      name: courier.nombre,
+      email: courier.email,
+      phone: courier.telefono,
+      password: courier.password,
+    });
+    if (!reg.ok || !reg.user) {
+      return {
+        ok: false,
         error:
-          'Ya existe un mandadero registrado con ese correo. Ingresa desde "Iniciar Sesión".',
+          reg.error ||
+          'No fue posible crear la cuenta del mandadero en el servidor.',
       };
     }
 
     const normalizedCourier: CourierRecord = {
       ...courier,
-      status: 'pendiente_aprobacion',
+      id: reg.user.id,
+      password: '',
+      cedula: courier.cedula ? maskSensitiveValue(courier.cedula) : courier.cedula,
+      payoutAccount: maskCourierPayoutAccount(courier.payoutAccount) ?? undefined,
+      status: 'activo',
       inService: false,
-      docsVerified: false,
+      docsVerified: true,
       trustLevel: courier.trustLevel ?? 'novato',
       completedDeliveries: courier.completedDeliveries ?? 0,
       reputationPoints: courier.reputationPoints ?? 0,
       appliedAt: courier.appliedAt ?? Date.now(),
+      approvedAt: new Date().toISOString(),
     };
 
     setCouriers((prev) => [normalizedCourier, ...prev]);
-    void apiRegisterUser({
-      role: 'courier',
-      name: normalizedCourier.nombre,
-      email: normalizedCourier.email,
-      phone: normalizedCourier.telefono,
-      password: normalizedCourier.password,
-    });
     appendAuditLog(
       'mandadero',
-      'Nueva postulación de mandadero (Seguridad)',
+      'Mandadero creado por Torre de Control',
       normalizedCourier.nombre,
-      `C.C. ${normalizedCourier.cedula || 'Sin cédula'} · Transporte: ${normalizedCourier.transportMode}${normalizedCourier.placa ? ` (${normalizedCourier.placa})` : ''} · Referencia: ${normalizedCourier.referenceName || 'No registrada'}. Pendiente de validación documental.`,
+      `C.C. ${normalizedCourier.cedula || 'Sin cédula'} · Transporte: ${normalizedCourier.transportMode}${normalizedCourier.placa ? ` (${normalizedCourier.placa})` : ''} · Alta aprobada por Super Admin.`,
     );
-    setSessionOwnerId(null);
-    setSessionBuyerId(null);
-    setSessionCourierId(normalizedCourier.id);
-    setUserSession(
-      normalizeUserSession({
-        id: normalizedCourier.id,
-        nombre: normalizedCourier.nombre,
-        telefono: normalizedCourier.telefono,
-        rol: 'mandadero',
-        comercios: [],
-        transporte: {
-          tipo: normalizedCourier.transportMode,
-          placa: normalizedCourier.placa,
-          estado: 'inactivo',
-          lat: normalizedCourier.lat,
-          lng: normalizedCourier.lng,
-        },
-        datosBancarios: normalizedCourier.payoutAccount ?? null,
-        role: 'courier',
-        userId: normalizedCourier.id,
-        email: normalizedCourier.email,
-        displayName: normalizedCourier.nombre,
-      }),
-    );
-    setCourierModalOpen(false);
-    setModalState({ type: 'closed' });
-    setCurrentView('mandadero');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     return { ok: true };
   };
 
-  const handleLoginCourier = (email: string, password: string) => {
-    const match = couriers.find(
-      (c) =>
-        c.email.toLowerCase() === email.toLowerCase() &&
-        c.password === password,
-    );
-    if (!match) {
-      return {
-        ok: false,
-        error: 'Correo o contraseña incorrectos. Verifica tus datos.',
-      };
+  const handleLoginCourier = async (
+    email: string,
+    password: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await handleUniversalLogin({
+      role: 'courier',
+      identifier: email,
+      password,
+    });
+    if (res.ok) {
+      setCourierLoginScreenOpen(false);
     }
-    setSessionOwnerId(null);
-    setSessionBuyerId(null);
-    setSessionCourierId(match.id);
-    setUserSession(
-      normalizeUserSession({
-        id: match.id,
-        nombre: match.nombre,
-        telefono: match.telefono,
-        rol: 'mandadero',
-        comercios: [],
-        transporte: {
-          tipo: match.transportMode,
-          placa: match.placa,
-          estado: match.inService ? 'activo' : 'inactivo',
-          lat: match.lat,
-          lng: match.lng,
-        },
-        datosBancarios: match.payoutAccount ?? null,
-        role: 'courier',
-        userId: match.id,
-        email: match.email,
-        displayName: match.nombre,
-      }),
-    );
-    setCourierModalOpen(false);
-    setModalState({ type: 'closed' });
-    setCurrentView('mandadero');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    return { ok: true };
+    return res;
   };
 
   const handleUpdateCourier = (updated: CourierRecord) => {
@@ -5620,38 +5759,73 @@ export default function App() {
     });
   };
 
-  const handleAdvanceRouteStage = (
+  const handleAdvanceRouteStage = async (
     orderId: string,
     stage: CourierRouteStage,
     deliveryPin?: string,
-  ): { ok: boolean; error?: string } => {
+    cashCollectedCop?: number,
+  ): Promise<{ ok: boolean; error?: string; networkError?: boolean }> => {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder) {
       return { ok: false, error: 'No se encontró la orden solicitada.' };
     }
 
     if (stage === 'Entregado') {
-      if (targetOrder.deliveryPin) {
-        const cleanedPin = (deliveryPin ?? '').replace(/\D/g, '').trim();
-        if (cleanedPin.length !== 4 || cleanedPin !== targetOrder.deliveryPin) {
-          return {
-            ok: false,
-            error:
-              'PIN de entrega incorrecto. Solicita al cliente el código OTP de 4 dígitos desde su pantalla de seguimiento.',
-          };
-        }
+      const cleanedPin = (deliveryPin ?? '').replace(/\D/g, '').trim();
+      if (cleanedPin.length !== 4) {
+        return {
+          ok: false,
+          error:
+            'Ingresa el PIN OTP de 4 dígitos suministrado por el cliente para confirmar la entrega.',
+        };
       }
-      handleConfirmOrderReceived(orderId, {
-        verifiedByPin: Boolean(targetOrder.deliveryPin),
+
+      const isCashOnDelivery =
+        !targetOrder.paidOnline &&
+        (!targetOrder.paymentMethod ||
+          targetOrder.paymentMethod === 'contra_entrega' ||
+          String(targetOrder.paymentMethod) === 'efectivo');
+
+      if (
+        isCashOnDelivery &&
+        (typeof cashCollectedCop !== 'number' ||
+          !Number.isFinite(cashCollectedCop) ||
+          cashCollectedCop <= 0)
+      ) {
+        return {
+          ok: false,
+          error:
+            'Ingresa el monto exacto de efectivo recaudado en puerta antes de cerrar la entrega.',
+        };
+      }
+
+      const orderReference = targetOrder.wompiReference || targetOrder.code;
+      const serverConfirm = await apiConfirmOrderDelivery(orderReference, {
+        otp_pin: cleanedPin,
+        ...(isCashOnDelivery ? { cash_collected: Math.round(cashCollectedCop!) } : {}),
       });
-      if (targetOrder.deliveryPin) {
-        appendAuditLog(
-          'mandadero',
-          'Entrega validada con PIN OTP (4 dígitos)',
-          `${targetOrder.code} · ${targetOrder.courierName ?? 'Mandadero'}`,
-          `Entrega y cobro confirmados mediante custodia OTP. Reputación +15 pts acreditada.`,
-        );
+
+      if (!serverConfirm.ok) {
+        return {
+          ok: false,
+          networkError: Boolean(serverConfirm.networkError),
+          error:
+            serverConfirm.error ||
+            'El servidor rechazó el PIN OTP o el efectivo recaudado. Verifica con el cliente.',
+        };
       }
+
+      handleConfirmOrderReceived(orderId, {
+        verifiedByPin: true,
+      });
+      appendAuditLog(
+        'mandadero',
+        'Entrega validada con PIN OTP en servidor',
+        `${targetOrder.code} · ${targetOrder.courierName ?? 'Mandadero'}`,
+        isCashOnDelivery
+          ? `Entrega OTP validada en servidor y efectivo conciliado (${formatCop(cashCollectedCop!)}). Reputación +15 pts acreditada.`
+          : 'Entrega y cobro confirmados mediante custodia OTP en servidor. Reputación +15 pts acreditada.',
+      );
       return { ok: true };
     }
 
@@ -5710,7 +5884,7 @@ export default function App() {
   const handleRequestCourierPayout = (courierId: string, amount: number) => {
     const courier = couriers.find((c) => c.id === courierId);
     const label = courier?.payoutAccount
-      ? `${courier.payoutAccount.bank} (${courier.payoutAccount.accountNumber})`
+      ? `${courier.payoutAccount.bank} (${maskSensitiveValue(courier.payoutAccount.accountNumber)})`
       : 'Billetera registrada';
 
     setCourierTransactions((prev) => [
@@ -6205,7 +6379,6 @@ export default function App() {
             : rawDigits.slice(0, 10)
           : `314${String(1000000 + ((seedTs + idx * 137) % 8999999))}`;
 
-      const pinNum = 1000 + ((seedTs + idx * 733) % 9000);
       const ownerId = `owner-launch-${biz.id}-${seedTs.toString().slice(-4)}`;
 
       const created: OwnerRecord = {
@@ -6213,7 +6386,7 @@ export default function App() {
         nombre: `Admin ${biz.nombre}`,
         telefono: localPhone,
         email: emailCandidate,
-        password: `Cisneros#${pinNum}`,
+        password: '',
       };
       createdOwners.push(created);
       reassignedOwnerByBiz.set(biz.id, ownerId);
@@ -6233,7 +6406,7 @@ export default function App() {
       'credenciales',
       'Generación masiva de accesos de lanzamiento',
       `${createdOwners.length} comercios`,
-      `Se generaron ${createdOwners.length} credenciales individuales con contraseña única para lanzamiento.`,
+      `Se generaron ${createdOwners.length} credenciales individuales para lanzamiento.`,
     );
 
     return createdOwners.length;
@@ -6251,7 +6424,7 @@ export default function App() {
               ...c,
               email: patch.email,
               telefono: patch.telefono,
-              password: patch.password,
+              password: '',
             }
           : c,
       ),
@@ -6283,7 +6456,7 @@ export default function App() {
               ...b,
               email: patch.email?.trim() || undefined,
               whatsapp: patch.whatsapp,
-              password: patch.password,
+              password: '',
             }
           : b,
       ),
@@ -6325,7 +6498,7 @@ export default function App() {
     setCarrielOpen(false);
     setCocoOpen(false);
     setModalState({ type: 'closed' });
-    setCourierModalOpen(false);
+    setCourierLoginScreenOpen(false);
     setSecurityNotice(null);
     setUserSession(buildEmptyUserSession());
     setCurrentView('directorio');
@@ -6381,20 +6554,111 @@ export default function App() {
 
   const anyOverlayOpen =
     modalState.type !== 'closed' ||
-    courierModalOpen ||
     carrielOpen ||
     cocoOpen ||
     legalModalOpen ||
     navMenuOpen;
 
+  // Ruta privada dedicada /admin/login (oculta del portal público)
+  if (adminLoginScreenOpen && !isSuperadmin) {
+    return (
+      <SiteSettingsContext.Provider value={siteSettings}>
+        <AdminLoginView
+          adminAuth={adminAuth}
+          onSetupInitialAdmin={handleSetupInitialAdmin}
+          onLoginAdmin={async ({ identifier, password }) => {
+            const res = await handleUniversalLogin({
+              role: 'superadmin',
+              identifier,
+              password,
+            });
+            if (res.ok) {
+              setAdminLoginScreenOpen(false);
+            }
+            return res;
+          }}
+          onBackToPublic={() => {
+            setAdminLoginScreenOpen(false);
+            setCurrentView('directorio');
+            try {
+              window.history.replaceState(null, '', '/');
+            } catch {
+              // Ignore history errors
+            }
+          }}
+          onEnterDevDemo={
+            import.meta.env.DEV
+              ? () => {
+                  resetAdminLockoutState();
+                  setAdminLoginScreenOpen(false);
+                  const demoMasterEmail =
+                    adminAuth.masterAdmin?.email ||
+                    adminAuth.emailGerenteAutorizado ||
+                    AUTHORIZED_ADMIN_EMAIL;
+                  openSuperadminSession({
+                    id: 'demo-preview-admin',
+                    nombre: 'Demo Torre de Control',
+                    email: demoMasterEmail,
+                    telefono: '573222014658',
+                    displayName: 'Modo Demo · Torre de Control',
+                  });
+                }
+              : undefined
+          }
+        />
+      </SiteSettingsContext.Provider>
+    );
+  }
+
+  // Ruta privada dedicada /mandadero o ?acceso=mandadero (solo inicio de sesión)
+  if (courierLoginScreenOpen && !currentCourier) {
+    return (
+      <SiteSettingsContext.Provider value={siteSettings}>
+        <CourierLoginView
+          onLoginCourier={handleLoginCourier}
+          onBackToPublic={() => {
+            setCourierLoginScreenOpen(false);
+            setCurrentView('directorio');
+            try {
+              window.history.replaceState(null, '', '/');
+            } catch {
+              // Ignore history errors
+            }
+          }}
+        />
+      </SiteSettingsContext.Provider>
+    );
+  }
+
+  const activeMobileTab: MobileTabId = carrielOpen
+    ? 'carriel'
+    : cocoOpen
+      ? 'coco'
+      : currentView === 'mapa_publico'
+        ? 'mapa'
+        : currentView === 'mi_cuenta' ||
+            currentView === 'panel' ||
+            currentView === 'mandadero' ||
+            currentView === 'superadmin_dashboard'
+          ? 'cuenta'
+          : 'inicio';
+
+  const showMobileTabBar =
+    !carrielOpen &&
+    !cocoOpen &&
+    currentView !== 'superadmin_dashboard' &&
+    currentView !== 'mandadero' &&
+    currentView !== 'panel';
+
   return (
+    <SiteSettingsContext.Provider value={siteSettings}>
     <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden flex flex-col bg-[#F8F9FA] text-[#1A1D20]">
       {securityNotice && (
         <div
           role="alert"
-          className="bg-[#6B1724] text-white px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 z-50"
+          className="bg-[#6B1724] text-white px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 z-[70]"
         >
-          <span>🛡️ {securityNotice}</span>
+          <span>{securityNotice}</span>
           <button
             type="button"
             onClick={() => setSecurityNotice(null)}
@@ -6405,7 +6669,10 @@ export default function App() {
         </div>
       )}
 
-      {currentView !== 'local' && currentView !== 'seguimiento' && (
+      {currentView !== 'local' &&
+        currentView !== 'seguimiento' &&
+        currentView !== 'superadmin_dashboard' &&
+        currentView !== 'mandadero' && (
         <Navbar
           currentOwner={currentOwner}
           currentCourier={currentCourier}
@@ -6414,6 +6681,7 @@ export default function App() {
           hasActiveSession={hasSessionActive}
           activeSessionLabel={activeSessionLabel}
           currentView={currentView}
+          carrielCount={totalCarrielCount}
           activeOrderCode={
             canRoleAccessView('seguimiento', effectiveRole)
               ? activeOrder?.code
@@ -6451,11 +6719,12 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             } else {
               setAdminAuth(loadAdminAuthState());
-              setModalState({
-                type: 'onboarding',
-                initialTab: 'login',
-                initialRole: 'superadmin',
-              });
+              setAdminLoginScreenOpen(true);
+              try {
+                window.history.pushState(null, '', '/admin/login');
+              } catch {
+                // Ignore
+              }
             }
           }}
           onOpenBuyerAccount={() => {
@@ -6510,6 +6779,7 @@ export default function App() {
               handleAdminUpdateCourierCredentials
             }
             onAdminUpdateBuyerCredentials={handleAdminUpdateBuyerCredentials}
+            onAdminCreateCourier={handleAdminCreateCourier}
             onApproveCourier={handleApproveCourier}
             onRejectCourier={handleRejectCourier}
             onSuspendCourier={handleSuspendCourier}
@@ -6553,6 +6823,7 @@ export default function App() {
             adminAuth={adminAuth}
             onUpdateCurrentAdminPassword={handleUpdateCurrentAdminPassword}
             onCreateAdminProfile={handleCreateAdminProfile}
+            onUpdateAdminProfilePermissions={handleUpdateAdminProfilePermissions}
             onToggleAdminProfileActive={handleToggleAdminProfileActive}
             onResetAdminProfilePassword={handleResetAdminProfilePassword}
             onDeleteAdminProfile={handleDeleteAdminProfile}
@@ -6561,6 +6832,8 @@ export default function App() {
             globalBroadcasts={globalBroadcasts}
             onSendGlobalBroadcast={handleSendGlobalBroadcast}
             onUnpinGlobalBroadcast={handleUnpinGlobalBroadcast}
+            siteSettings={siteSettings}
+            onSaveSiteSettings={handleSaveSiteSettings}
             onBackToPublic={() => setCurrentView('directorio')}
             onLogout={handleLogoutSuperadmin}
           />
@@ -6875,7 +7148,9 @@ export default function App() {
         </main>
       )}
 
-      <Footer />
+      {currentView !== 'superadmin_dashboard' && currentView !== 'mandadero' && (
+        <Footer />
+      )}
 
       <LeadModal
         state={modalState}
@@ -6884,17 +7159,8 @@ export default function App() {
         onClose={() => setModalState({ type: 'closed' })}
         onRegisterOwnerAndBusiness={handleRegisterOwnerAndBusiness}
         onRegisterBuyer={handleRegisterBuyerFromModal}
-        onRegisterCourier={handleRegisterCourier}
         onSetupInitialAdmin={handleSetupInitialAdmin}
         onUniversalLogin={handleUniversalLogin}
-      />
-
-      <CourierAuthModal
-        isOpen={courierModalOpen}
-        businesses={businesses}
-        onClose={() => setCourierModalOpen(false)}
-        onRegisterCourier={handleRegisterCourier}
-        onLoginCourier={handleLoginCourier}
       />
 
       {currentView !== 'panel' &&
@@ -6934,7 +7200,7 @@ export default function App() {
       {wompiFeedbackBanner && (
         <div
           role="status"
-          className={`fixed bottom-4 inset-x-3 sm:inset-x-auto sm:bottom-6 sm:right-6 z-50 max-w-md rounded-xl border px-4 py-3 shadow-xl flex items-start justify-between gap-3 text-xs sm:text-sm font-semibold ${
+          className={`fixed bottom-20 sm:bottom-6 inset-x-4 sm:inset-x-auto sm:right-6 z-[70] max-w-[calc(100vw-32px)] sm:max-w-md rounded-xl border px-4 py-3 shadow-xl flex items-start justify-between gap-3 text-xs sm:text-sm font-semibold ${
             wompiFeedbackBanner.tone === 'success'
               ? 'bg-[#1B4332] border-[#143325] text-white'
               : 'bg-[#6B1724] border-[#58121D] text-white'
@@ -6952,13 +7218,51 @@ export default function App() {
         </div>
       )}
 
-      <CocoAssistant
-        isOpen={cocoOpen}
-        hideFloatingButton={anyOverlayOpen}
-        initialPrompt={cocoInitialPrompt}
-        onOpenChange={setCocoOpen}
-        onClearInitialPrompt={() => setCocoInitialPrompt('')}
-      />
+      {currentView !== 'superadmin_dashboard' && currentView !== 'mandadero' && (
+        <CocoAssistant
+          isOpen={cocoOpen}
+          hideFloatingButton={anyOverlayOpen}
+          initialPrompt={cocoInitialPrompt}
+          onOpenChange={setCocoOpen}
+          onClearInitialPrompt={() => setCocoInitialPrompt('')}
+        />
+      )}
+
+      {showMobileTabBar && (
+        <MobileBottomTabBar
+          activeTab={activeMobileTab}
+          carrielCount={totalCarrielCount}
+          hasActiveSession={hasSessionActive}
+          onSelectInicio={() => {
+            navigateToView('directorio');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectMapa={() => {
+            navigateToView('mapa_publico');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectCarriel={() => setCarrielOpen(true)}
+          onSelectCoco={() => setCocoOpen(true)}
+          onSelectCuenta={() => {
+            if (isSuperadmin) {
+              setCurrentView('superadmin_dashboard');
+            } else if (currentOwner) {
+              handleOpenDashboard('ficha');
+            } else if (currentCourier) {
+              handleOpenCourierPortal();
+            } else if (currentBuyer) {
+              navigateToView('mi_cuenta');
+            } else {
+              setModalState({
+                type: 'onboarding',
+                initialTab: 'login',
+                initialRole: 'buyer',
+              });
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      )}
 
       <PushAlertToast
         alerts={livePushAlerts}
@@ -6967,6 +7271,9 @@ export default function App() {
         }
         onAction={handlePushAlertAction}
       />
+
+      <OfflineIndicator />
     </div>
+    </SiteSettingsContext.Provider>
   );
 }

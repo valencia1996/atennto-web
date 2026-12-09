@@ -28,13 +28,18 @@ import {
   Image as ImageIcon,
   KeyRound,
   Landmark,
+  LayoutDashboard,
   LocateFixed,
+  LogOut,
   MapPin,
+  Megaphone,
+  Menu,
   MessageCircle,
   PauseCircle,
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -44,6 +49,7 @@ import {
   Tag,
   Trash2,
   TrendingUp,
+  Truck,
   Upload,
   UserCheck,
   Users,
@@ -122,14 +128,16 @@ import {
   DailyTagsPanel,
   type CreateDailyTagPayload,
 } from './DailyTagsPanel';
-import {
-  exportAllCredentialsCsv,
-  exportAllCredentialsPdf,
-} from '../utils/credentialsDocumentExport';
 import { WompiGatewayAdminTab } from './WompiGatewayAdminTab';
 import { ControlTowerSecurityTab } from './ControlTowerSecurityTab';
 import { ExcelDatabaseModal } from './ExcelDatabaseModal';
 import { PushNotificationsControlPanel } from './PushNotificationsControlPanel';
+import { SiteMediaAdminTab } from './SiteMediaAdminTab';
+import { HomeGalleryAdminTab } from './HomeGalleryAdminTab';
+import {
+  DEFAULT_SITE_MEDIA_SETTINGS,
+  type SiteMediaSettings,
+} from '../utils/siteSettings';
 import type { ExcelImportMode } from '../utils/excelDatabaseSync';
 import type {
   GlobalBroadcastAudience,
@@ -138,20 +146,36 @@ import type {
   NotificationPermissionState,
   UserPushSubscriptionRecord,
 } from '../utils/webNotifications';
-import type {
-  WompiGatewayConfig,
-  WompiTransactionRecord,
+import {
+  isSandboxWompiTransaction,
+  type WompiGatewayConfig,
+  type WompiTransactionRecord,
 } from '../utils/wompiGateway';
-import type {
-  AdminAuthState,
-  AdminProfileRecord,
-  AdminProfileRole,
+import {
+  canReadAdminModule,
+  canWriteAdminModule,
+  getEffectiveAdminPermissions,
+  type AdminAuthState,
+  type AdminModule,
+  type AdminPermissionsMap,
+  type AdminProfileRecord,
+  type AdminProfileRole,
 } from '../utils/adminSecurity';
+
+type AdminSectionId =
+  | 'resumen'
+  | 'comercios'
+  | 'logistica'
+  | 'finanzas'
+  | 'galeria'
+  | 'marketing'
+  | 'sistema';
 
 type SuperadminTab =
   | 'metricas'
   | 'comercios'
   | 'auditoria_comercios'
+  | 'calibracion_gps'
   | 'mandaderos'
   | 'seguridad_mandaderos'
   | 'finanzas'
@@ -159,6 +183,8 @@ type SuperadminTab =
   | 'reputacion'
   | 'auditoria'
   | 'mapa_gps'
+  | 'galeria_portada'
+  | 'banners_multimedia'
   | 'etiquetas'
   | 'notificaciones_push'
   | 'seguridad_torre';
@@ -214,6 +240,9 @@ interface SuperadminDashboardProps {
     buyerId: string,
     patch: { email?: string; whatsapp: string; password: string },
   ) => void;
+  onAdminCreateCourier?: (
+    courier: CourierRecord,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onApproveCourier: (courierId: string, note?: string) => void;
   onRejectCourier?: (courierId: string, note?: string) => void;
   onSuspendCourier?: (courierId: string, note?: string) => void;
@@ -282,12 +311,17 @@ interface SuperadminDashboardProps {
     email: string;
     telefono?: string;
     cargo: AdminProfileRole;
+    permissions?: AdminPermissionsMap;
     password: string;
   }) => Promise<{
     ok: boolean;
     error?: string;
     profile?: AdminProfileRecord;
   }>;
+  onUpdateAdminProfilePermissions?: (
+    profileId: string,
+    permissions: AdminPermissionsMap,
+  ) => void;
   onToggleAdminProfileActive?: (profileId: string, active: boolean) => void;
   onResetAdminProfilePassword?: (
     profileId: string,
@@ -305,6 +339,10 @@ interface SuperadminDashboardProps {
     pinnedBanner: boolean;
   }) => { ok: boolean; error?: string; record?: GlobalBroadcastRecord };
   onUnpinGlobalBroadcast?: (broadcastId: string) => void;
+  siteSettings?: SiteMediaSettings;
+  onSaveSiteSettings?: (
+    next: SiteMediaSettings,
+  ) => Promise<{ ok: boolean; error?: string; savedLocallyOnly?: boolean }>;
   onBackToPublic: () => void;
   onLogout: () => void;
 }
@@ -419,6 +457,7 @@ export function SuperadminDashboard({
   onAdminGenerateLaunchOwners,
   onAdminUpdateCourierCredentials,
   onAdminUpdateBuyerCredentials,
+  onAdminCreateCourier,
   onApproveCourier,
   onRejectCourier,
   onSuspendCourier,
@@ -453,6 +492,7 @@ export function SuperadminDashboard({
   adminAuth,
   onUpdateCurrentAdminPassword,
   onCreateAdminProfile,
+  onUpdateAdminProfilePermissions,
   onToggleAdminProfileActive,
   onResetAdminProfilePassword,
   onDeleteAdminProfile,
@@ -461,15 +501,16 @@ export function SuperadminDashboard({
   globalBroadcasts = [],
   onSendGlobalBroadcast,
   onUnpinGlobalBroadcast,
+  siteSettings = DEFAULT_SITE_MEDIA_SETTINGS,
+  onSaveSiteSettings,
   onBackToPublic,
   onLogout,
 }: SuperadminDashboardProps) {
   const [activeTab, setActiveTab] = useState<SuperadminTab>('metricas');
-  const [credentialsMenuOpen, setCredentialsMenuOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [migratingToServer, setMigratingToServer] = useState(false);
-  const credentialsMenuRef = useRef<HTMLDivElement | null>(null);
   const jsonBackupInputRef = useRef<HTMLInputElement | null>(null);
   const [calibratingBusinessId, setCalibratingBusinessId] = useState<
     string | null
@@ -1006,11 +1047,12 @@ export function SuperadminDashboard({
     const connectionByDate = new Map<string, number>();
 
     orders.forEach((order) => {
-      const dateIso = toLocalDateIso(order.createdAtTs);
+      const orderTs = order.createdAtTs ?? Date.now();
+      const dateIso = toLocalDateIso(orderTs);
       const b = getOrderBreakdown(order);
       let bucket = map.get(dateIso);
       if (!bucket) {
-        const d = new Date(order.createdAtTs);
+        const d = new Date(orderTs);
         bucket = {
           dateIso,
           label: `${String(d.getDate()).padStart(2, '0')} ${months[d.getMonth()]}`,
@@ -1521,7 +1563,7 @@ export function SuperadminDashboard({
 
   const filteredOrders = useMemo(() => {
     return [...orders]
-      .sort((a, b) => b.createdAtTs - a.createdAtTs)
+      .sort((a, b) => (b.createdAtTs ?? 0) - (a.createdAtTs ?? 0))
       .filter((o) =>
         orderFilter === 'todos' ? true : o.escrowState === orderFilter,
       );
@@ -1821,482 +1863,656 @@ export function SuperadminDashboard({
     setEditingBiz(null);
   };
 
-  const handleDownloadAllCredentials = (format: 'PDF' | 'CSV') => {
-    const payload = {
-      adminName,
-      adminEmail,
-      owners,
-      businesses,
-      couriers,
-      buyers,
-    };
-    const result =
-      format === 'PDF'
-        ? exportAllCredentialsPdf(payload)
-        : exportAllCredentialsCsv(payload);
-    setCredentialsMenuOpen(false);
-    onLogCredentialsExport?.(format, result.totalAccounts, result.filename);
-    notify(
-      `Documento ${format} descargado: ${result.filename} (${result.totalAccounts} cuenta(s) con usuario y clave).`,
+  const rbac = useMemo(
+    () => getEffectiveAdminPermissions(adminAuth, adminEmail),
+    [adminAuth, adminEmail],
+  );
+
+  const pendingKybCount = useMemo(
+    () => businesses.filter((b) => isBusinessPendingKyb(b)).length,
+    [businesses],
+  );
+
+  const pendingCouriersCount = useMemo(
+    () => couriers.filter((c) => isCourierPendingStatus(c.status)).length,
+    [couriers],
+  );
+
+  const todayOrdersCount = useMemo(() => {
+    const todayIso = toLocalDateIso(Date.now());
+    return orders.filter((o) => {
+      const ts =
+        typeof o.createdAt === 'number'
+          ? o.createdAt
+          : Date.parse(String(o.createdAt ?? ''));
+      return Number.isFinite(ts) && toLocalDateIso(ts) === todayIso;
+    }).length;
+  }, [orders]);
+
+  const wompiSplit = useMemo(() => {
+    let realVolume = 0;
+    let realCount = 0;
+    let sandboxVolume = 0;
+    let sandboxCount = 0;
+    (wompiTransactions ?? []).forEach((tx) => {
+      if (tx.estado !== 'APPROVED') return;
+      if (isSandboxWompiTransaction(tx)) {
+        sandboxVolume += tx.montoCop;
+        sandboxCount += 1;
+      } else {
+        realVolume += tx.montoCop;
+        realCount += 1;
+      }
+    });
+    return { realVolume, realCount, sandboxVolume, sandboxCount };
+  }, [wompiTransactions]);
+
+  const adminSections = useMemo(() => {
+    const raw: {
+      id: AdminSectionId;
+      label: string;
+      shortLabel: string;
+      icon: typeof LayoutDashboard;
+      badge?: number;
+      alwaysVisible?: boolean;
+      subTabs: {
+        id: SuperadminTab;
+        label: string;
+        module: AdminModule;
+        alwaysVisible?: boolean;
+      }[];
+    }[] = [
+      {
+        id: 'resumen',
+        label: 'Resumen',
+        shortLabel: 'Resumen',
+        icon: LayoutDashboard,
+        subTabs: [{ id: 'metricas', label: 'Tablero Ejecutivo', module: 'resumen' }],
+      },
+      {
+        id: 'comercios',
+        label: 'Comercios (360°)',
+        shortLabel: 'Comercios',
+        icon: Store,
+        badge: pendingApprovalBusinesses.length + pendingKybCount,
+        subTabs: [
+          {
+            id: 'comercios',
+            label: `Directorio y Planes (${businesses.length})`,
+            module: 'comercios_datos',
+          },
+          {
+            id: 'auditoria_comercios',
+            label: `Auditoría KYB (${pendingKybCount} pend.)`,
+            module: 'comercios_kyb',
+          },
+          {
+            id: 'calibracion_gps',
+            label: 'Calibración GPS',
+            module: 'comercios_gps',
+          },
+        ],
+      },
+      {
+        id: 'logistica',
+        label: 'Logística Aquí Fue',
+        shortLabel: 'Logística',
+        icon: Truck,
+        badge: pendingCouriersCount,
+        subTabs: [
+          {
+            id: 'mapa_gps',
+            label: 'Despachos y Mapa Vivo',
+            module: 'logistica_despachos',
+          },
+          {
+            id: 'seguridad_mandaderos',
+            label: `Mandaderos y Seguridad (${pendingCouriersCount} pend.)`,
+            module: 'logistica_mandaderos',
+          },
+        ],
+      },
+      {
+        id: 'finanzas',
+        label: 'Finanzas y Wompi',
+        shortLabel: 'Finanzas',
+        icon: Wallet,
+        subTabs: [
+          {
+            id: 'finanzas',
+            label: `Despachos y Volumen (${orders.length})`,
+            module: 'finanzas_volumen',
+          },
+          {
+            id: 'pasarela_wompi',
+            label: `Pasarela Wompi (${wompiTransactions?.length ?? 0})`,
+            module: 'finanzas_wompi',
+          },
+        ],
+      },
+      {
+        id: 'marketing',
+        label: 'Marketing y Comunidad',
+        shortLabel: 'Marketing',
+        icon: Megaphone,
+        subTabs: [
+          {
+            id: 'etiquetas',
+            label: `Etiquetas Diarias (${dailyTags.length})`,
+            module: 'marketing_etiquetas',
+          },
+          {
+            id: 'notificaciones_push',
+            label: `Notificaciones Push (${globalBroadcasts.length})`,
+            module: 'marketing_push',
+          },
+          {
+            id: 'reputacion',
+            label: `Reputación COCO (${ratings.length})`,
+            module: 'marketing_reputacion',
+          },
+        ],
+      },
+      {
+        id: 'galeria',
+        label: 'Galería Portada',
+        shortLabel: 'Galería Portada',
+        icon: ImageIcon,
+        alwaysVisible: true,
+        subTabs: [
+          {
+            id: 'galeria_portada',
+            label: 'Galería Portada',
+            module: 'marketing_etiquetas',
+            alwaysVisible: true,
+          },
+          {
+            id: 'banners_multimedia',
+            label: 'Banners y Multimedia',
+            module: 'marketing_etiquetas',
+            alwaysVisible: true,
+          },
+        ],
+      },
+      {
+        id: 'sistema',
+        label: 'Sistema y Equipo',
+        shortLabel: 'Sistema',
+        icon: Settings,
+        subTabs: [
+          {
+            id: 'seguridad_torre',
+            label: `Equipo y Permisos RBAC (${adminAuth?.perfilesAdmin.length ?? 0})`,
+            module: 'sistema_equipo_auditoria',
+          },
+          {
+            id: 'mandaderos',
+            label: `Cuentas de Usuarios (${couriers.length + buyers.length + owners.length})`,
+            module: 'sistema_equipo_auditoria',
+          },
+          {
+            id: 'auditoria',
+            label: `Logs y Respaldos (${auditLogs.length})`,
+            module: 'sistema_equipo_auditoria',
+          },
+        ],
+      },
+    ];
+
+    return raw
+      .map((sec) => ({
+        ...sec,
+        subTabs: sec.subTabs.filter(
+          (sub) =>
+            sub.alwaysVisible || canReadAdminModule(rbac.permissions, sub.module),
+        ),
+      }))
+      .filter((sec) => sec.alwaysVisible || sec.subTabs.length > 0);
+  }, [
+    rbac.permissions,
+    pendingApprovalBusinesses.length,
+    pendingKybCount,
+    pendingCouriersCount,
+    businesses.length,
+    orders.length,
+    wompiTransactions?.length,
+    dailyTags.length,
+    globalBroadcasts.length,
+    ratings.length,
+    adminAuth?.perfilesAdmin.length,
+    couriers.length,
+    buyers.length,
+    owners.length,
+    auditLogs.length,
+  ]);
+
+  const activeSection = useMemo(() => {
+    return (
+      adminSections.find((sec) =>
+        sec.subTabs.some((sub) => sub.id === activeTab),
+      ) ?? adminSections[0]
     );
-  };
+  }, [adminSections, activeTab]);
+
+  const activeSubTab = useMemo(() => {
+    return (
+      activeSection?.subTabs.find((sub) => sub.id === activeTab) ??
+      activeSection?.subTabs[0]
+    );
+  }, [activeSection, activeTab]);
+
+  const isCurrentViewReadOnly = activeSubTab
+    ? !rbac.isMaster &&
+      !activeSubTab.alwaysVisible &&
+      !canWriteAdminModule(rbac.permissions, activeSubTab.module)
+    : false;
 
   useEffect(() => {
-    if (!credentialsMenuOpen) return;
-    const handleOutside = (event: MouseEvent) => {
-      if (
-        credentialsMenuRef.current &&
-        !credentialsMenuRef.current.contains(event.target as Node)
-      ) {
-        setCredentialsMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [credentialsMenuOpen]);
+    if (activeSubTab && activeSubTab.id !== activeTab) {
+      setActiveTab(activeSubTab.id);
+    }
+  }, [activeSubTab, activeTab]);
+
+  const selectSection = (sectionId: AdminSectionId) => {
+    const found = adminSections.find((s) => s.id === sectionId);
+    if (found && found.subTabs[0]) {
+      setActiveTab(found.subTabs[0].id);
+      setMobileSidebarOpen(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
-    <div className="min-h-[calc(100dvh-4rem)] bg-[#F8F9FA] pb-20">
-      {/* Cabecera Torre de Control Interna */}
-      <div className="bg-white border-b border-slate-200">
-        <div className="h-1.5 bg-gradient-to-r from-[#6B1724] via-[#1D3557] to-[#1B4332]" />
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-4">
-              <AtenntoLogo className="h-7 sm:h-8 w-auto shrink-0" />
-              <div className="border-l border-slate-200 pl-4 space-y-1">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#1D3557] text-white text-xs font-bold">
-                  <span>🛡️ Torre de Control ATENNTO · Superadmin</span>
-                </div>
-                <h1 className="font-display text-lg sm:text-xl font-bold text-[#1D3557]">
-                  Consola Maestra · {adminName} ({adminEmail})
-                </h1>
-              </div>
-            </div>
+    <div className="min-h-[100dvh] bg-[#F8FAFC] flex flex-col lg:flex-row">
+      {/* Sidebar Administrativa Fija (PC >= 1024px) */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#162944] text-white border-r border-slate-800 z-30">
+        <div className="h-1.5 bg-gradient-to-r from-[#6B1724] via-[#457B9D] to-[#1B4332]" />
+        <div className="px-5 py-4 border-b border-white/10 space-y-2.5">
+          <AtenntoLogo variant="light" className="h-12 w-auto" />
+          <div className="space-y-0.5">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/10 text-[11px] font-bold text-emerald-300">
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Torre de Control · {rbac.roleLabel}</span>
+            </span>
+            <p className="text-xs font-semibold text-white truncate">
+              {adminName}
+            </p>
+            <p className="text-[11px] font-mono text-slate-300 truncate">
+              {adminEmail}
+            </p>
+          </div>
+        </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div ref={credentialsMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setCredentialsMenuOpen((prev) => !prev)}
-                  aria-expanded={credentialsMenuOpen}
-                  aria-haspopup="menu"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap transition-colors"
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>Descargar Usuarios y Claves</span>
-                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-
-                {credentialsMenuOpen && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-40"
+        <nav
+          aria-label="Módulos de la Torre de Control"
+          className="flex-1 overflow-y-auto px-3 py-4 space-y-1"
+        >
+          {adminSections.map((sec) => {
+            const Icon = sec.icon;
+            const isCurrent = activeSection?.id === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => selectSection(sec.id)}
+                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors min-h-[44px] ${
+                  isCurrent
+                    ? 'bg-[#6B1724] text-white shadow-xs'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 truncate">
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{sec.label}</span>
+                </span>
+                {typeof sec.badge === 'number' && sec.badge > 0 && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                      isCurrent
+                        ? 'bg-white/20 text-white'
+                        : 'bg-amber-400 text-slate-900'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleDownloadAllCredentials('PDF')}
-                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-start gap-2.5 text-xs"
-                    >
-                      <FileText
-                        className="w-4 h-4 text-[#6B1724] shrink-0 mt-0.5"
-                        aria-hidden="true"
-                      />
-                      <div>
-                        <p className="font-bold text-[#1D3557]">
-                          Documento PDF Oficial
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          Todas las cuentas y claves listas para imprimir o archivar
-                        </p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleDownloadAllCredentials('CSV')}
-                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-start gap-2.5 text-xs border-t border-slate-100"
-                    >
-                      <FileSpreadsheet
-                        className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5"
-                        aria-hidden="true"
-                      />
-                      <div>
-                        <p className="font-bold text-[#1D3557]">
-                          Hoja Excel / CSV (.csv)
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          Tabla completa con rol, usuario, teléfono y contraseña
-                        </p>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {onResetOperationalHistory && (
-                confirmClearHistory ? (
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300">
-                    <span className="text-[11px] font-bold text-amber-900 whitespace-nowrap">
-                      ¿Borrar historial?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetOperationalHistory();
-                        setConfirmClearHistory(false);
-                        notify(
-                          'Historial operativo limpio: pedidos, métricas, logs, billetera y rutas GPS reiniciados a cero.',
-                        );
-                      }}
-                      className="px-2.5 py-1 rounded-md bg-[#6B1724] hover:bg-[#58121D] text-white text-[11px] font-bold whitespace-nowrap"
-                    >
-                      Sí, limpiar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearHistory(false)}
-                      className="px-2 py-1 rounded-md bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold"
-                    >
-                      No
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearHistory(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:text-[#6B1724] min-h-[42px] whitespace-nowrap"
-                  >
-                    <Trash2 className="w-4 h-4" aria-hidden="true" />
-                    <span>Limpiar historial</span>
-                  </button>
-                )
-              )}
-
-              {onMigrateLocalMerchantsToServer && (
-                <button
-                  type="button"
-                  disabled={migratingToServer}
-                  onClick={async () => {
-                    setMigratingToServer(true);
-                    try {
-                      const res = await onMigrateLocalMerchantsToServer();
-                      notify(res.message);
-                    } finally {
-                      setMigratingToServer(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap transition-colors"
-                >
-                  <Upload className="w-4 h-4" aria-hidden="true" />
-                  <span>
-                    {migratingToServer
-                      ? 'Migrando a Servidor...'
-                      : 'Migrar datos locales a Servidor'}
+                    {sec.badge}
                   </span>
-                </button>
-              )}
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-              {onExportMasterBackup && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void Promise.resolve(onExportMasterBackup()).then(() =>
-                      notify('Respaldo maestro JSON descargado correctamente.'),
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs sm:text-sm font-semibold min-h-[42px] whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>Exportar Respaldo JSON</span>
-                </button>
-              )}
+        <div className="p-3 border-t border-white/10 space-y-2">
+          <button
+            type="button"
+            onClick={onBackToPublic}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-colors min-h-[42px]"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Ir al Directorio Público</span>
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Cerrar sesión gerencial (cierre automático tras 15 min de inactividad)"
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#6B1724] hover:bg-[#58121D] text-xs font-bold text-white transition-colors min-h-[42px]"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>Cerrar Sesión</span>
+          </button>
+        </div>
+      </aside>
 
-              {onImportMasterBackup && (
-                <>
-                  <input
-                    ref={jsonBackupInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(ev: ChangeEvent<HTMLInputElement>) => {
-                      const file = ev.target.files?.[0];
-                      ev.target.value = '';
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        const rawText =
-                          typeof reader.result === 'string'
-                            ? reader.result
-                            : '';
-                        const res = onImportMasterBackup(rawText);
-                        notify(res.message);
-                      };
-                      reader.onerror = () => {
-                        notify('No fue posible leer el archivo JSON seleccionado.');
-                      };
-                      reader.readAsText(file);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => jsonBackupInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px] whitespace-nowrap"
-                  >
-                    <Upload className="w-4 h-4" aria-hidden="true" />
-                    <span>Importar JSON</span>
-                  </button>
-                </>
-              )}
+      {/* Cabecera móvil dedicada (< 1024px) */}
+      <header className="lg:hidden sticky top-0 z-30 bg-[#162944] text-white border-b border-slate-800">
+        <div className="h-1 bg-gradient-to-r from-[#6B1724] via-[#457B9D] to-[#1B4332]" />
+        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Abrir menú de la Torre de Control"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white"
+            >
+              <Menu className="w-5 h-5" aria-hidden="true" />
+            </button>
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 truncate">
+                Torre de Control · {rbac.roleLabel}
+              </p>
+              <p className="text-sm font-bold text-white truncate">
+                {activeSection?.label ?? 'Resumen'}
+              </p>
+            </div>
+          </div>
 
-              {onImportBusinessesFromExcel && (
-                <button
-                  type="button"
-                  onClick={() => setExcelModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-[#1B4332]/30 text-xs sm:text-sm font-semibold text-[#1B4332] min-h-[42px] whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
-                  <span>Actualizar BD (Excel)</span>
-                </button>
-              )}
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="Cerrar sesión administrativa"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#6B1724] hover:bg-[#58121D] text-xs font-bold text-white min-h-[44px] shrink-0"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Salir</span>
+          </button>
+        </div>
 
+        {/* Barra rápida horizontal de los 6 módulos en móvil */}
+        <div className="px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {adminSections.map((sec) => {
+            const Icon = sec.icon;
+            const isCurrent = activeSection?.id === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => selectSection(sec.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 min-h-[38px] transition-colors ${
+                  isCurrent
+                    ? 'bg-[#6B1724] text-white'
+                    : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{sec.shortLabel}</span>
+                {typeof sec.badge === 'number' && sec.badge > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-900 text-[10px] font-bold tabular-nums">
+                    {sec.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Drawer deslizable móvil (< 1024px) */}
+      {mobileSidebarOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => setMobileSidebarOpen(false)}
+        >
+          <aside
+            className="w-72 max-w-[84vw] bg-[#162944] text-white flex flex-col h-full shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
+              <AtenntoLogo variant="light" className="h-10 w-auto" />
               <button
                 type="button"
-                onClick={onBackToPublic}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#F8F9FA] hover:bg-slate-200/70 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1D3557] min-h-[42px]"
+                onClick={() => setMobileSidebarOpen(false)}
+                aria-label="Cerrar menú lateral"
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-300 hover:bg-white/10"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="px-4 py-3 border-b border-white/10 text-xs">
+              <p className="font-bold text-white truncate">{adminName}</p>
+              <p className="font-mono text-[11px] text-slate-300 truncate">
+                {adminEmail} · {rbac.roleLabel}
+              </p>
+            </div>
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {adminSections.map((sec) => {
+                const Icon = sec.icon;
+                const isCurrent = activeSection?.id === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => selectSection(sec.id)}
+                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold min-h-[44px] ${
+                      isCurrent
+                        ? 'bg-[#6B1724] text-white'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{sec.label}</span>
+                    </span>
+                    {typeof sec.badge === 'number' && sec.badge > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-900 text-[11px] font-bold">
+                        {sec.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="p-3 border-t border-white/10 space-y-2 pb-safe">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSidebarOpen(false);
+                  onBackToPublic();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-white/10 text-xs font-semibold text-white min-h-[44px]"
               >
                 <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Vista Directorio Público</span>
               </button>
-
               <button
                 type="button"
                 onClick={onLogout}
-                title="Cerrar sesión gerencial (cierre automático tras 15 min de inactividad)"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-xs sm:text-sm font-semibold text-white min-h-[42px] whitespace-nowrap transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#6B1724] text-xs font-bold text-white min-h-[44px]"
               >
-                <span aria-hidden="true">🚪</span>
+                <LogOut className="w-4 h-4" aria-hidden="true" />
                 <span>Cerrar Sesión</span>
               </button>
             </div>
-          </div>
-
-          {/* Tarjetas KPI en tiempo real */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1D3557]">
-                <span>Visitas totales</span>
-                <Activity className="w-4 h-4 text-[#457B9D]" aria-hidden="true" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
-                {attractionSummary.totalVisits.toLocaleString('es-CO')}
-              </p>
-              <p className="text-xs text-slate-500 tabular-nums">
-                {attractionSummary.totalWhatsappClicks.toLocaleString('es-CO')}{' '}
-                clics a WhatsApp
-              </p>
-            </div>
-
-            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
-                <span>Comercios activos</span>
-                <Store className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
-                {activeBusinessesCount}
-                <span className="text-sm font-medium text-slate-500">
-                  {' '}
-                  / {businesses.length}
-                </span>
-              </p>
-              <p className="text-xs text-slate-500">
-                Publicados en la vitrina de Cisneros
-              </p>
-            </div>
-
-            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#6B1724]">
-                <span>Órdenes Despachadas</span>
-                <ShoppingBag
-                  className="w-4 h-4 text-[#6B1724]"
-                  aria-hidden="true"
-                />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[#6B1724] tabular-nums">
-                {orders.length}
-              </p>
-              <p className="text-xs text-slate-500 tabular-nums">
-                {financialSummary.activeOrdersCount} en curso ·{' '}
-                {financialSummary.settledCount} entregadas ·{' '}
-                {carrielItemsCount} en Carriel
-              </p>
-            </div>
-
-            <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
-                <span>Volumen Comercial Cisneros</span>
-                <Wallet className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
-              </div>
-              <p className="font-mono text-2xl font-bold text-[#1D3557] tabular-nums">
-                {formatCop(financialSummary.totalCommercialVolume)}
-              </p>
-              <p className="text-xs text-[#6B1724] font-semibold tabular-nums">
-                Conexión ATENNTO: {formatCop(financialSummary.totalConnectionFees)}
-              </p>
-            </div>
-          </div>
-
-          {/* Navegación de los Módulos de Control Total */}
-          <div className="flex flex-wrap gap-2 pt-1">
-            {[
-              {
-                id: 'metricas' as SuperadminTab,
-                label: 'A. Métricas y Calor',
-                icon: TrendingUp,
-              },
-              {
-                id: 'comercios' as SuperadminTab,
-                label: `B. Comercios (${businesses.length})`,
-                icon: Store,
-              },
-              {
-                id: 'auditoria_comercios' as SuperadminTab,
-                label: `🏛️ Auditoría y Validación de Comercios (${businesses.filter((b) => isBusinessPendingKyb(b)).length} pend.)`,
-                icon: Landmark,
-              },
-              {
-                id: 'mandaderos' as SuperadminTab,
-                label: `C. Usuarios y Claves (${couriers.length + buyers.length + owners.length})`,
-                icon: Users,
-              },
-              {
-                id: 'seguridad_mandaderos' as SuperadminTab,
-                label: `🛡️ Auditoría y Seguridad Mandaderos (${couriers.filter((c) => isCourierPendingStatus(c.status)).length} pend.)`,
-                icon: ShieldCheck,
-              },
-              {
-                id: 'finanzas' as SuperadminTab,
-                label: `D. Despachos y Volumen (${orders.length})`,
-                icon: Wallet,
-              },
-              {
-                id: 'pasarela_wompi' as SuperadminTab,
-                label: `💳 Gestión de Pasarela y Transacciones (${wompiTransactions?.length ?? 0})`,
-                icon: CreditCard,
-              },
-              {
-                id: 'reputacion' as SuperadminTab,
-                label: `E. Reputación COCO (${ratings.length})`,
-                icon: Award,
-              },
-              {
-                id: 'auditoria' as SuperadminTab,
-                label: `F. Logs de Auditoría (${auditLogs.length})`,
-                icon: ClipboardList,
-              },
-              {
-                id: 'mapa_gps' as SuperadminTab,
-                label: 'G. Mapa Real y Calor',
-                icon: MapPin,
-              },
-              {
-                id: 'etiquetas' as SuperadminTab,
-                label: `H. Etiquetas Diarias (${dailyTags.length})`,
-                icon: Tag,
-              },
-              {
-                id: 'notificaciones_push' as SuperadminTab,
-                label: `🔔 Notificaciones Push (${globalBroadcasts.length})`,
-                icon: Bell,
-              },
-              {
-                id: 'seguridad_torre' as SuperadminTab,
-                label: `🔐 Gestión de Equipo / Staff (${adminAuth?.perfilesAdmin.length ?? 0})`,
-                icon: KeyRound,
-              },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors min-h-[42px] whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#6B1724] text-white'
-                      : 'bg-[#F8F9FA] text-[#1D3557] border border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          </aside>
         </div>
-      </div>
+      )}
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {pendingApprovalBusinesses.length > 0 && activeTab !== 'comercios' && (
-          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+      {/* Workspace Principal Administrativo */}
+      <div className="flex-1 lg:pl-64 min-w-0 flex flex-col">
+        {/* Cabecera contextual del módulo activo */}
+        <div className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-[#6B1724]">
+                Torre de Control ATENNTO · /admin/{activeSection?.id ?? 'resumen'}
+              </p>
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
+                {activeSection?.label ?? 'Resumen'}
+              </h1>
+            </div>
+
+            {activeSection && activeSection.subTabs.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {activeSection.subTabs.map((sub) => {
+                  const isActive = activeTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setActiveTab(sub.id)}
+                      className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 min-h-[40px] transition-colors ${
+                        isActive
+                          ? 'bg-[#1D3557] text-white'
+                          : 'bg-[#F8FAFC] text-slate-700 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {isCurrentViewReadOnly && (
+            <div className="rounded-lg bg-slate-100 border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[#1D3557] shrink-0" aria-hidden="true" />
               <span>
-                Tienes{' '}
-                <strong>
-                  {pendingApprovalBusinesses.length} comercio(s) por aprobar
-                </strong>{' '}
-                antes de publicarse en el directorio público.
+                Permiso RBAC: tienes acceso de <strong>Solo Lectura</strong> en este submódulo.
               </span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setActiveTab('comercios')}
-              className="px-3 py-1.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-bold transition-colors"
-            >
-              Revisar Comercios por Aprobar
-            </button>
-          </div>
-        )}
+            </div>
+          )}
+        </div>
 
-        {actionNotice && (
-          <div className="bg-emerald-50 border border-[#1B4332]/30 text-[#1B4332] rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{actionNotice}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setActionNotice(null)}
-              aria-label="Ocultar aviso"
-              className="text-xs underline"
-            >
-              Cerrar
-            </button>
-          </div>
-        )}
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 pb-16">
+          {actionNotice && (
+            <div className="bg-emerald-50 border border-[#1B4332]/30 text-[#1B4332] rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{actionNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setActionNotice(null)}
+                aria-label="Ocultar aviso"
+                className="text-xs underline shrink-0"
+              >
+                Cerrar
+              </button>
+            </div>
+          )}
 
-        {/* MÓDULO A: TABLERO DE MÉTRICAS, ATRACCIÓN Y MAPA DE CALOR COMERCIAL */}
-        {activeTab === 'metricas' && (
-          <section className="space-y-6">
-            <PlatformGrowthSummary
-              orders={orders}
-              businesses={businesses}
-              businessMetrics={businessMetrics}
-              sectorSearches={sectorSearches}
-            />
+          {/* MÓDULO 1: RESUMEN EJECUTIVO */}
+          {activeTab === 'metricas' && (
+            <section className="space-y-6">
+              {/* 4 KPIs Clave: Comercios Activos, Despachos Hoy, Volumen Real vs Sandbox, Alertas Pendientes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
+                    <span>Comercios activos</span>
+                    <Store className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
+                  </div>
+                  <p className="font-mono text-2xl font-bold text-[#0F172A] tabular-nums">
+                    {activeBusinessesCount}
+                    <span className="text-sm font-medium text-slate-500">
+                      {' '}/ {businesses.length}
+                    </span>
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {attractionSummary.totalVisits.toLocaleString('es-CO')} visitas ·{' '}
+                    {attractionSummary.totalWhatsappClicks.toLocaleString('es-CO')} WhatsApp
+                  </p>
+                </div>
 
-            <ControlTowerLiveMap
-              businesses={businesses}
-              couriers={couriers}
-              orders={orders}
-              onUpdateCourierGps={onUpdateCourierGps}
-              onInspectOrderTracker={onInspectOrderTracker}
-            />
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#1D3557]">
+                    <span>Despachos hoy</span>
+                    <Truck className="w-4 h-4 text-[#1D3557]" aria-hidden="true" />
+                  </div>
+                  <p className="font-mono text-2xl font-bold text-[#0F172A] tabular-nums">
+                    {todayOrdersCount}
+                    <span className="text-xs font-medium text-slate-500">
+                      {' '}hoy · {orders.length} total
+                    </span>
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {financialSummary.activeOrdersCount} en curso · {carrielItemsCount} en Carriel
+                  </p>
+                </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="bg-white border border-emerald-200 rounded-xl p-4 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#1B4332]">
+                    <span>Volumen Real vs. Sandbox</span>
+                    <Wallet className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
+                  </div>
+                  <p className="font-mono text-2xl font-bold text-[#1B4332] tabular-nums">
+                    {formatCop(
+                      financialSummary.totalCommercialVolume + wompiSplit.realVolume,
+                    )}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    Real · Sandbox separado:{' '}
+                    <span className="font-semibold text-slate-700">
+                      {formatCop(wompiSplit.sandboxVolume)}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="bg-white border border-amber-200 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold text-amber-900">
+                    <span>Alertas pendientes</span>
+                    <ShieldAlert className="w-4 h-4 text-amber-700" aria-hidden="true" />
+                  </div>
+                  <p className="font-mono text-2xl font-bold text-[#6B1724] tabular-nums">
+                    {pendingApprovalBusinesses.length + pendingCouriersCount}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {pendingApprovalBusinesses.length > 0 &&
+                      canReadAdminModule(rbac.permissions, 'comercios_datos') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('comercios')}
+                          className="px-2 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-[11px] font-bold text-amber-950 transition-colors"
+                        >
+                          {pendingApprovalBusinesses.length} comercio(s)
+                        </button>
+                      )}
+                    {pendingCouriersCount > 0 &&
+                      canReadAdminModule(rbac.permissions, 'logistica_mandaderos') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('seguridad_mandaderos')}
+                          className="px-2 py-1 rounded-md bg-rose-100 hover:bg-rose-200 text-[11px] font-bold text-[#6B1724] transition-colors"
+                        >
+                          {pendingCouriersCount} mandadero(s)
+                        </button>
+                      )}
+                    {pendingApprovalBusinesses.length === 0 &&
+                      pendingCouriersCount === 0 && (
+                        <span className="text-xs text-emerald-700 font-semibold">
+                          Sin pendientes por revisar
+                        </span>
+                      )}
+                  </div>
+                </div>
+              </div>
+
+              <PlatformGrowthSummary
+                orders={orders}
+                businesses={businesses}
+                businessMetrics={businessMetrics}
+                sectorSearches={sectorSearches}
+              />
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Tasa de Conversión */}
               <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="space-y-1">
@@ -2461,10 +2677,88 @@ export function SuperadminDashboard({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Tarjetas de ranking en móvil (< 768px) */}
+              <div className="md:hidden divide-y divide-slate-200">
+                {attractionSummary.topBusinesses.map((row, idx) => (
+                  <article key={`mobile-top-${row.biz.id}`} className="p-4 space-y-3 bg-white">
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="font-mono text-xs font-bold text-slate-500 tabular-nums shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <div className="w-9 h-9 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                          <ResilientImage
+                            src={row.biz.logo || row.biz.foto}
+                            alt={row.biz.nombre}
+                            className="w-full h-full object-cover"
+                            fallbackLabel={row.biz.nombre}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#0F172A] truncate">
+                            {row.biz.nombre}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {row.biz.sector} ·{' '}
+                            <span className="font-semibold text-[#6B1724]">
+                              {PLAN_LABELS[row.biz.plan]}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-[#F8FAFC] border border-slate-200/80 rounded-lg p-2.5">
+                      <div>
+                        <p className="text-[11px] text-slate-500">Visitas</p>
+                        <p className="font-mono font-bold text-[#1D3557] tabular-nums">
+                          {row.visits.toLocaleString('es-CO')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">WhatsApp</p>
+                        <p className="font-mono font-bold text-[#1B4332] tabular-nums">
+                          {row.whatsappClicks.toLocaleString('es-CO')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">Órdenes</p>
+                        <p className="font-mono font-semibold text-slate-700 tabular-nums">
+                          {row.ordersCount}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">Conversión</p>
+                        <p className="font-mono font-bold text-[#6B1724] tabular-nums">
+                          {row.conversionPct.toFixed(1)}%
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openAdminEditor(row.biz)}
+                        className="px-3 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold min-h-[44px]"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onPreviewBusiness(row.biz.id)}
+                        className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-[#1D3557] hover:bg-slate-100 min-h-[44px]"
+                      >
+                        Ver local
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
                   <thead>
-                    <tr className="bg-[#F8F9FA] border-b border-slate-200 text-xs font-bold text-[#1D3557]">
+                    <tr className="bg-[#F8FAFC] border-b border-slate-200 text-xs font-bold text-[#1D3557]">
                       <th className="py-3 px-4 w-12">#</th>
                       <th className="py-3 px-4">Comercio</th>
                       <th className="py-3 px-4">Sector</th>
@@ -3224,7 +3518,7 @@ export function SuperadminDashboard({
                           type="button"
                           onClick={() => {
                             setCalibratingBusinessId(biz.id);
-                            setActiveTab('mapa_gps');
+                            setActiveTab('calibracion_gps');
                             window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1B4332]/35 bg-emerald-50 hover:bg-emerald-100 text-[#1B4332] text-xs font-semibold min-h-[34px]"
@@ -3367,67 +3661,37 @@ export function SuperadminDashboard({
           </section>
         )}
 
-        {/* MÓDULO C: GESTIÓN DE MANDADEROS Y USUARIOS COMPRADORES */}
+        {/* MÓDULO SISTEMA -> CUENTAS DE USUARIOS (SIN EXPORTACIÓN DE CLAVES EN TEXTO PLANO) */}
         {activeTab === 'mandaderos' && (
           <section className="space-y-6">
-            {/* Centro unificado de descarga de todos los usuarios y claves */}
-            <div className="bg-white border border-[#1D3557]/20 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <KeyRound
-                    className="w-4 h-4 text-[#6B1724]"
+                  <ShieldCheck
+                    className="w-4 h-4 text-[#1B4332]"
                     aria-hidden="true"
                   />
                   <h2 className="font-display text-base sm:text-lg font-bold text-[#1D3557]">
-                    Documento Maestro de Comercios, Usuarios y Claves (
-                    {1 + owners.length + couriers.length + buyers.length}{' '}
-                    perfiles)
+                    Directorio Seguro de Cuentas ({owners.length + couriers.length + buyers.length} perfiles)
                   </h2>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-600">
-                  Descarga el listado completo con datos del comercio (sector,
-                  categoría, plan, dirección, WhatsApp), usuario y contraseña
-                  individual:{' '}
-                  <strong className="text-[#1D3557] tabular-nums">
-                    {businesses.length} Comercios reales ({owners.length}{' '}
-                    cuentas) · {couriers.length} Mandaderos · {buyers.length}{' '}
-                    Compradores · 1 Superadmin
-                  </strong>
-                  .
+                  Política de seguridad activa: las contraseñas nunca se exportan ni se muestran en texto plano. Gestiona accesos del equipo o restablece credenciales de forma individual.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                {adminAuth && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('seguridad_torre')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
-                  >
-                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                    <span>
-                      Gestión de Perfiles Administrativos (
-                      {adminAuth.perfilesAdmin.length})
-                    </span>
-                  </button>
-                )}
+              {adminAuth && (
                 <button
                   type="button"
-                  onClick={() => handleDownloadAllCredentials('PDF')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
+                  onClick={() => setActiveTab('seguridad_torre')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[44px] shrink-0"
                 >
-                  <FileText className="w-4 h-4" aria-hidden="true" />
-                  <span>Descargar Documento PDF</span>
+                  <KeyRound className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    Equipo y Permisos RBAC ({adminAuth.perfilesAdmin.length})
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadAllCredentials('CSV')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap min-h-[42px]"
-                >
-                  <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
-                  <span>Descargar Excel / CSV</span>
-                </button>
-              </div>
+              )}
             </div>
 
             {/* Submódulo Mandaderos */}
@@ -3618,7 +3882,7 @@ export function SuperadminDashboard({
                             Zonas de cobertura:
                           </p>
                           <p className="text-slate-600">
-                            {courier.coverageZones.join(' · ') || 'Sin zonas'}
+                            {(courier.coverageZones ?? []).join(' · ') || 'Sin zonas'}
                           </p>
                         </div>
                         <div>
@@ -3899,13 +4163,42 @@ export function SuperadminDashboard({
                       </div>
 
                       <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const privateUrl =
+                              typeof window !== 'undefined'
+                                ? `${window.location.origin}/?acceso=mandadero`
+                                : 'https://atennto.co/?acceso=mandadero';
+                            if (
+                              typeof navigator !== 'undefined' &&
+                              navigator.clipboard
+                            ) {
+                              void navigator.clipboard
+                                .writeText(privateUrl)
+                                .catch(() => {});
+                            }
+                            notify(
+                              `Enlace privado de acceso copiado para ${courier.nombre}: ${privateUrl}`,
+                            );
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#1D3557]/30 bg-white hover:bg-slate-50 text-[#1D3557] text-xs font-semibold min-h-[38px]"
+                        >
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copiar enlace privado de acceso</span>
+                        </button>
+
                         {modStatus !== 'aprobado' && (
                           <button
                             type="button"
                             onClick={() => {
                               onApproveCourier(courier.id);
+                              const privateUrl =
+                                typeof window !== 'undefined'
+                                  ? `${window.location.origin}/?acceso=mandadero`
+                                  : 'https://atennto.co/?acceso=mandadero';
                               notify(
-                                `Mandadero "${courier.nombre}" aprobado para operar en Aquí Fue Logística.`,
+                                `Mandadero "${courier.nombre}" aprobado. Usa "Copiar enlace privado de acceso" (${privateUrl}) para enviárselo por WhatsApp.`,
                               );
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold min-h-[38px]"
@@ -5479,9 +5772,148 @@ export function SuperadminDashboard({
           </section>
         )}
 
-        {/* MÓDULO F: CONFIGURACIÓN Y LOGS DE AUDITORÍA EN TIEMPO REAL */}
+        {/* MÓDULO SISTEMA -> LOGS DE AUDITORÍA Y RESPALDOS MAESTROS */}
         {activeTab === 'auditoria' && (
           <div className="space-y-6">
+            {/* Barra de Respaldos, Excel, Migración y Mantenimiento */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#1D3557]">
+                  Respaldos Maestros, Sincronización SQLite y Excel
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Herramientas administrativas para respaldar la base de datos de Cisneros, importar hojas Excel o sincronizar registros con el servidor.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onMigrateLocalMerchantsToServer && (
+                  <button
+                    type="button"
+                    disabled={migratingToServer || isCurrentViewReadOnly}
+                    onClick={async () => {
+                      setMigratingToServer(true);
+                      try {
+                        const res = await onMigrateLocalMerchantsToServer();
+                        notify(res.message);
+                      } finally {
+                        setMigratingToServer(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] disabled:opacity-50 text-white text-xs font-semibold min-h-[42px]"
+                  >
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {migratingToServer
+                        ? 'Migrando a Servidor...'
+                        : 'Migrar datos locales a Servidor'}
+                    </span>
+                  </button>
+                )}
+
+                {onExportMasterBackup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void Promise.resolve(onExportMasterBackup()).then(() =>
+                        notify('Respaldo maestro JSON descargado correctamente.'),
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143325] text-white text-xs font-semibold min-h-[42px]"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Exportar Respaldo JSON</span>
+                  </button>
+                )}
+
+                {onImportMasterBackup && !isCurrentViewReadOnly && (
+                  <>
+                    <input
+                      ref={jsonBackupInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(ev: ChangeEvent<HTMLInputElement>) => {
+                        const file = ev.target.files?.[0];
+                        ev.target.value = '';
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          const rawText =
+                            typeof reader.result === 'string'
+                              ? reader.result
+                              : '';
+                          const res = onImportMasterBackup(rawText);
+                          notify(res.message);
+                        };
+                        reader.onerror = () => {
+                          notify('No fue posible leer el archivo JSON seleccionado.');
+                        };
+                        reader.readAsText(file);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => jsonBackupInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-[#1D3557] min-h-[42px]"
+                    >
+                      <Upload className="w-4 h-4" aria-hidden="true" />
+                      <span>Importar JSON</span>
+                    </button>
+                  </>
+                )}
+
+                {onImportBusinessesFromExcel && !isCurrentViewReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setExcelModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-[#1B4332]/30 text-xs font-semibold text-[#1B4332] min-h-[42px]"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                    <span>Actualizar BD (Excel)</span>
+                  </button>
+                )}
+
+                {onResetOperationalHistory && !isCurrentViewReadOnly && (
+                  confirmClearHistory ? (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300">
+                      <span className="text-[11px] font-bold text-amber-900">
+                        ¿Borrar historial?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onResetOperationalHistory();
+                          setConfirmClearHistory(false);
+                          notify(
+                            'Historial operativo limpio: pedidos, métricas, logs, billetera y rutas GPS reiniciados a cero.',
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-[#6B1724] text-white text-[11px] font-bold"
+                      >
+                        Sí, limpiar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearHistory(false)}
+                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold"
+                      >
+                        No
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-xs font-semibold text-slate-700 hover:text-[#6B1724] min-h-[42px]"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <span>Limpiar historial</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
             {onSaveAuditSettings && (
               <AuditConfigSection
                 auditSettings={auditSettings ?? DEFAULT_AUDIT_SETTINGS_CONFIG}
@@ -5501,7 +5933,19 @@ export function SuperadminDashboard({
           </div>
         )}
 
-        {/* MÓDULO G: MAPA REAL DE CISNEROS, RASTREO GPS EN VIVO, HISTORIAL DE RUTAS Y CALIBRACIÓN MANUAL */}
+        {/* MÓDULO COMERCIOS -> CALIBRACIÓN GPS */}
+        {activeTab === 'calibracion_gps' && (
+          <BusinessLocationCalibrator
+            businesses={businesses}
+            couriers={couriers}
+            orders={orders}
+            initialBusinessId={calibratingBusinessId}
+            onSaveBusinessLocation={onAdminUpdateBusiness}
+            onNotify={notify}
+          />
+        )}
+
+        {/* MÓDULO LOGÍSTICA -> ÚNICO MAPA EN VIVO + HISTORIAL GPS DE MANDADEROS */}
         {activeTab === 'mapa_gps' && (
           <div className="space-y-6">
             <ControlTowerLiveMap
@@ -5525,19 +5969,10 @@ export function SuperadminDashboard({
               initialCourierId={historyCourierId}
               onNotify={notify}
             />
-
-            <BusinessLocationCalibrator
-              businesses={businesses}
-              couriers={couriers}
-              orders={orders}
-              initialBusinessId={calibratingBusinessId}
-              onSaveBusinessLocation={onAdminUpdateBusiness}
-              onNotify={notify}
-            />
           </div>
         )}
 
-        {/* MÓDULO KYB: AUDITORÍA Y VALIDACIÓN DUAL DE COMERCIOS */}
+        {/* MÓDULO COMERCIOS -> AUDITORÍA KYB */}
         {activeTab === 'auditoria_comercios' && (
           <MerchantKybAuditPanel
             businesses={businesses}
@@ -5545,13 +5980,13 @@ export function SuperadminDashboard({
             onApproveFormal={(bizId, note) => {
               onApproveBusinessFormal?.(bizId, note);
               notify(
-                'Comercio aprobado como Negocio Formal · Sello "🛡️ Empresa Registrada" activado.',
+                'Comercio aprobado como Negocio Formal · Sello "Empresa Registrada" activado.',
               );
             }}
             onApproveTraditional={(bizId, note) => {
               onApproveBusinessTraditional?.(bizId, note);
               notify(
-                'Comercio aprobado como Comercio Tradicional · Sello "🌿 Tradición de Cisneros" activado.',
+                'Comercio aprobado como Comercio Tradicional · Sello "Tradición de Cisneros" activado.',
               );
             }}
             onRejectBusiness={(bizId, reason) => {
@@ -5567,11 +6002,13 @@ export function SuperadminDashboard({
           />
         )}
 
-        {/* MÓDULO SEGURIDAD: AUDITORÍA ANTIFRAUDE Y VERIFICACIÓN DE MANDADEROS */}
+        {/* MÓDULO LOGÍSTICA -> MANDADEROS Y SEGURIDAD */}
         {activeTab === 'seguridad_mandaderos' && (
           <CourierSecurityAuditPanel
             couriers={couriers}
             orders={orders}
+            businesses={businesses}
+            onCreateCourier={onAdminCreateCourier}
             onApproveAndActivateCourier={(courierId, note) =>
               onApproveCourier(courierId, note)
             }
@@ -5596,17 +6033,48 @@ export function SuperadminDashboard({
           />
         )}
 
-        {/* MÓDULO PASARELA DIGITAL: WOMPI BANCOLOMBIA Y REPORTES CSV */}
+        {/* MÓDULO FINANZAS -> PASARELA WOMPI */}
         {activeTab === 'pasarela_wompi' && wompiConfig && onSaveWompiConfig && (
           <WompiGatewayAdminTab
             config={wompiConfig}
             transactions={wompiTransactions ?? []}
             onSaveConfig={onSaveWompiConfig}
             onNotify={notify}
+            readOnly={!canWriteAdminModule(rbac.permissions, 'finanzas_wompi')}
           />
         )}
 
-        {/* MÓDULO H: GENERADOR DIARIO DE ETIQUETAS DEL DIRECTORIO */}
+        {/* MÓDULO GALERÍA PORTADA (CARRUSELES INICIO) */}
+        {activeTab === 'galeria_portada' && (
+          <HomeGalleryAdminTab
+            settings={siteSettings}
+            onSave={
+              onSaveSiteSettings ??
+              (async () => ({
+                ok: false,
+                error: 'Función de guardado multimedia no disponible.',
+              }))
+            }
+            readOnly={false}
+          />
+        )}
+
+        {/* MÓDULO BANNERS Y MULTIMEDIA (CMS) */}
+        {activeTab === 'banners_multimedia' && (
+          <SiteMediaAdminTab
+            settings={siteSettings}
+            onSave={
+              onSaveSiteSettings ??
+              (async () => ({
+                ok: false,
+                error: 'Función de guardado multimedia no disponible.',
+              }))
+            }
+            readOnly={false}
+          />
+        )}
+
+        {/* MÓDULO MARKETING -> ETIQUETAS DIARIAS */}
         {activeTab === 'etiquetas' && (
           <DailyTagsPanel
             dailyTags={dailyTags}
@@ -5620,7 +6088,7 @@ export function SuperadminDashboard({
           />
         )}
 
-        {/* MÓDULO I: NOTIFICACIONES PUSH Y AVISOS GLOBALES DE LA TORRE */}
+        {/* MÓDULO MARKETING -> NOTIFICACIONES PUSH */}
         {activeTab === 'notificaciones_push' && onSendGlobalBroadcast && (
           <PushNotificationsControlPanel
             owners={owners}
@@ -5635,7 +6103,7 @@ export function SuperadminDashboard({
           />
         )}
 
-        {/* MÓDULO J: ACTUALIZAR CONTRASEÑA DE LA TORRE Y GENERAR PERFILES ADMINISTRATIVOS */}
+        {/* MÓDULO SISTEMA -> EQUIPO Y PERMISOS RBAC */}
         {activeTab === 'seguridad_torre' &&
           adminAuth &&
           onUpdateCurrentAdminPassword &&
@@ -5649,12 +6117,14 @@ export function SuperadminDashboard({
               adminAuth={adminAuth}
               onUpdateCurrentAdminPassword={onUpdateCurrentAdminPassword}
               onCreateAdminProfile={onCreateAdminProfile}
+              onUpdateAdminProfilePermissions={onUpdateAdminProfilePermissions}
               onToggleAdminProfileActive={onToggleAdminProfileActive}
               onResetAdminProfilePassword={onResetAdminProfilePassword}
               onDeleteAdminProfile={onDeleteAdminProfile}
               onNotify={notify}
             />
           )}
+        </div>
       </div>
 
       {/* Modal: "Editar Todo como Superadmin" (Control Total de Portada, Logo, Productos, Textos, GPS y Enlaces) */}
@@ -5663,7 +6133,7 @@ export function SuperadminDashboard({
           role="dialog"
           aria-modal="true"
           aria-labelledby="admin-edit-biz-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
           onClick={() => setEditingBiz(null)}
         >
           <form

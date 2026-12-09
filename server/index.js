@@ -22,11 +22,208 @@ const JWT_EXPIRES_IN = '7d';
 const MAX_ADMIN_FAILED_ATTEMPTS = 5;
 const ADMIN_LOCKOUT_MS = 10 * 60 * 1000;
 
-// Strong secret from process.env with safe in-memory fallback (never hardcoded)
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+// JWT_SECRET es obligatorio en producción (mínimo 32 caracteres); en dev usa clave efímera segura
+const RAW_JWT_SECRET =
+  typeof process.env.JWT_SECRET === 'string' ? process.env.JWT_SECRET.trim() : '';
+if (IS_PRODUCTION && RAW_JWT_SECRET.length < 32) {
+  console.error(
+    'FATAL [ATENNTO]: JWT_SECRET es obligatorio en producción y debe tener al menos 32 caracteres.',
+  );
+  process.exit(1);
+}
 const JWT_SECRET =
-  process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
-    ? process.env.JWT_SECRET.trim()
+  RAW_JWT_SECRET.length >= 16
+    ? RAW_JWT_SECRET
     : crypto.randomBytes(32).toString('hex');
+
+// Clave simétrica AES-256-GCM para cifrado en reposo de cuentas bancarias y cédulas en SQLite
+// Obligatoria en producción (>= 32 caracteres); sin fallback hacia JWT_SECRET.
+const RAW_DATA_ENCRYPTION_KEY =
+  typeof process.env.DATA_ENCRYPTION_KEY === 'string'
+    ? process.env.DATA_ENCRYPTION_KEY.trim()
+    : '';
+if (IS_PRODUCTION && RAW_DATA_ENCRYPTION_KEY.length < 32) {
+  console.error(
+    'FATAL [ATENNTO]: DATA_ENCRYPTION_KEY es obligatorio en producción y debe tener al menos 32 caracteres. Configúralo en .env antes de iniciar el servidor.',
+  );
+  process.exit(1);
+}
+const DATA_ENCRYPTION_KEY_BUF =
+  RAW_DATA_ENCRYPTION_KEY.length >= 16
+    ? crypto.createHash('sha256').update(RAW_DATA_ENCRYPTION_KEY).digest()
+    : crypto.randomBytes(32);
+
+const ENC_PII_PREFIX = 'enc:v1:';
+const MASKED_PII_RE = /^\*{4}.{0,4}$/;
+
+function isEncryptedPii(value) {
+  return typeof value === 'string' && value.startsWith(ENC_PII_PREFIX);
+}
+
+function isMaskedPii(value) {
+  return typeof value === 'string' && MASKED_PII_RE.test(value.trim());
+}
+
+function encryptPiiValue(plaintext) {
+  if (typeof plaintext !== 'string') return '';
+  const trimmed = plaintext.trim();
+  if (!trimmed) return '';
+  if (isEncryptedPii(trimmed) || isMaskedPii(trimmed)) return trimmed;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', DATA_ENCRYPTION_KEY_BUF, iv);
+  const encrypted = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${ENC_PII_PREFIX}${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptPiiValue(stored) {
+  if (typeof stored !== 'string') return '';
+  const trimmed = stored.trim();
+  if (!trimmed) return '';
+  if (!isEncryptedPii(trimmed)) return trimmed;
+  try {
+    const payload = trimmed.slice(ENC_PII_PREFIX.length);
+    const parts = payload.split(':');
+    if (parts.length !== 3) return '';
+    const [ivHex, tagHex, cipherHex] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      DATA_ENCRYPTION_KEY_BUF,
+      Buffer.from(ivHex, 'hex'),
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(cipherHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function maskSensitiveIdentifier(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (isMaskedPii(trimmed)) return trimmed;
+  const plain = isEncryptedPii(trimmed) ? decryptPiiValue(trimmed) : trimmed;
+  const compact = plain.replace(/\s+/g, '');
+  if (!compact) return '****';
+  if (compact.length <= 4) return '****';
+  return `****${compact.slice(-4)}`;
+}
+
+function preserveOrEncryptField(incoming, existingEncrypted) {
+  if (typeof incoming !== 'string') return existingEncrypted || '';
+  const trimmed = incoming.trim();
+  if (!trimmed) return '';
+  if (isMaskedPii(trimmed) && existingEncrypted) {
+    return isEncryptedPii(existingEncrypted)
+      ? existingEncrypted
+      : encryptPiiValue(existingEncrypted);
+  }
+  return encryptPiiValue(trimmed);
+}
+
+function encryptMerchantSensitiveFields(record, existingRecord = null) {
+  if (!record || typeof record !== 'object') return record;
+  const next = { ...record };
+
+  if (next.receiverAccount && typeof next.receiverAccount === 'object') {
+    const prevAcc =
+      existingRecord && typeof existingRecord.receiverAccount === 'object'
+        ? existingRecord.receiverAccount
+        : null;
+    next.receiverAccount = {
+      ...next.receiverAccount,
+      accountNumber: preserveOrEncryptField(
+        next.receiverAccount.accountNumber,
+        prevAcc?.accountNumber,
+      ),
+      documentId: preserveOrEncryptField(
+        next.receiverAccount.documentId,
+        prevAcc?.documentId,
+      ),
+      ...(next.receiverAccount.llaveBreB || prevAcc?.llaveBreB
+        ? {
+            llaveBreB: preserveOrEncryptField(
+              next.receiverAccount.llaveBreB || '',
+              prevAcc?.llaveBreB,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  if (next.kyb && typeof next.kyb === 'object') {
+    const prevKyb =
+      existingRecord && typeof existingRecord.kyb === 'object'
+        ? existingRecord.kyb
+        : null;
+    const nextKyb = { ...next.kyb };
+    if (typeof nextKyb.ownerCedula === 'string' && nextKyb.ownerCedula.trim()) {
+      nextKyb.ownerCedula = preserveOrEncryptField(
+        nextKyb.ownerCedula,
+        prevKyb?.ownerCedula,
+      );
+    }
+    if (typeof nextKyb.legalRepCedula === 'string' && nextKyb.legalRepCedula.trim()) {
+      nextKyb.legalRepCedula = preserveOrEncryptField(
+        nextKyb.legalRepCedula,
+        prevKyb?.legalRepCedula,
+      );
+    }
+    next.kyb = nextKyb;
+  }
+
+  return next;
+}
+
+function maskBankAccountForClient(acc) {
+  if (!acc || typeof acc !== 'object') return acc;
+  return {
+    ...acc,
+    accountNumber: maskSensitiveIdentifier(acc.accountNumber),
+    documentId: maskSensitiveIdentifier(acc.documentId),
+    ...(acc.llaveBreB
+      ? { llaveBreB: maskSensitiveIdentifier(acc.llaveBreB) }
+      : {}),
+  };
+}
+
+// Catálogo autoritativo de precios oficiales en servidor para Wompi Payment Intents
+const AUTHORITATIVE_WOMPI_OFFERS = {
+  plan_parcero: {
+    offerId: 'plan_parcero',
+    flowType: 'membresia_comercio',
+    amountCop: 40000,
+    planTarget: 'parcero',
+    shortTitle: 'Plan Parcero (30 días)',
+    prefix: 'AT-PLAN-',
+  },
+  plan_socio: {
+    offerId: 'plan_socio',
+    flowType: 'membresia_comercio',
+    amountCop: 90000,
+    planTarget: 'socio',
+    shortTitle: 'Plan Socio (30 días)',
+    prefix: 'AT-PLAN-',
+  },
+  auditoria_whatsapp: {
+    offerId: 'auditoria_whatsapp',
+    flowType: 'auditoria_whatsapp',
+    amountCop: 60000,
+    planTarget: null,
+    shortTitle: 'Auditoría Express WhatsApp Business',
+    prefix: 'AT-AUD-',
+  },
+};
+const PLAN_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+const MIN_COURIER_RECHARGE_COP = 10000;
+const MAX_COURIER_RECHARGE_COP = 500000;
 
 const VALID_ROLES = new Set([
   'superadmin',
@@ -205,6 +402,93 @@ function resolveCanonicalZone(rawZone) {
     (z) => z.label.toLowerCase() === lower || lower.includes(z.id),
   );
   return byLabel || CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
+}
+
+// Zonas canónicas de servicios profesionales con cita a domicilio (espejo exacto de src/types/booking.ts)
+const CANONICAL_BOOKING_HOME_ZONES = {
+  urbano: { id: 'urbano', name: 'Casco Urbano (Cisneros)', extraCop: 0 },
+  estacion: { id: 'estacion', name: 'Sector La Estación / Parque Principal', extraCop: 0 },
+  vereda_bella_vista: { id: 'vereda_bella_vista', name: 'Vereda Bella Vista', extraCop: 8000 },
+  vereda_campo_alegre: { id: 'vereda_campo_alegre', name: 'Vereda Campo Alegre', extraCop: 10000 },
+  vereda_el_porvenir: { id: 'vereda_el_porvenir', name: 'Vereda El Porvenir', extraCop: 12000 },
+};
+
+function resolveCanonicalBookingHomeZone(zoneId) {
+  if (typeof zoneId === 'string') {
+    const key = zoneId.trim();
+    if (CANONICAL_BOOKING_HOME_ZONES[key]) {
+      return CANONICAL_BOOKING_HOME_ZONES[key];
+    }
+  }
+  return CANONICAL_BOOKING_HOME_ZONES.urbano;
+}
+
+const VALID_LEGAL_CONSENT_TYPES = new Set([
+  'buyer_lead',
+  'merchant_kyb',
+  'courier_kyb_biometric_gps',
+]);
+
+function extractClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim().slice(0, 64);
+  }
+  return String(req.ip || req.socket?.remoteAddress || '').trim().slice(0, 64);
+}
+
+function extractClientUserAgent(req) {
+  const ua = req.headers['user-agent'];
+  return typeof ua === 'string' ? ua.trim().slice(0, 300) : '';
+}
+
+function isExplicitConsentAccepted(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  return (
+    payload.accepted === true ||
+    payload.legalConsentAccepted === true ||
+    payload.habeasDataAccepted === true ||
+    (payload.consent && typeof payload.consent === 'object' && payload.consent.accepted === true)
+  );
+}
+
+function extractConsentPolicyVersion(payload) {
+  const raw =
+    payload?.policy_version ??
+    payload?.policyVersion ??
+    payload?.consent?.policy_version ??
+    payload?.consent?.policyVersion;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim().slice(0, 40);
+  }
+  return '2026-01';
+}
+
+function normalizePqrsType(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (cleaned === 'peticion') return 'Petición';
+  if (cleaned === 'queja') return 'Queja';
+  if (cleaned === 'reclamo') return 'Reclamo';
+  if (cleaned === 'sugerencia') return 'Sugerencia';
+  return null;
+}
+
+function addBusinessDaysUtc(startDate, businessDays = 15) {
+  const dt = new Date(startDate.getTime());
+  let added = 0;
+  while (added < businessDays) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+    const day = dt.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      added += 1;
+    }
+  }
+  return dt.toISOString();
 }
 
 function computeWompiIntegritySignature(reference, amountInCents, currency = 'COP') {
@@ -498,6 +782,115 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
     CREATE INDEX IF NOT EXISTS idx_orders_business_id ON orders(business_id);
     CREATE INDEX IF NOT EXISTS idx_orders_buyer_id ON orders(buyer_id);
+
+    CREATE TABLE IF NOT EXISTS payment_intents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference TEXT UNIQUE NOT NULL,
+      flow_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      user_id TEXT,
+      offer_id TEXT,
+      amount_cop INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'COP',
+      status TEXT NOT NULL DEFAULT 'pendiente',
+      wompi_transaction_id TEXT,
+      metadata_json TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_reference ON payment_intents(reference);
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_entity ON payment_intents(entity_id);
+
+    CREATE TABLE IF NOT EXISTS courier_payout_accounts (
+      user_id TEXT PRIMARY KEY,
+      bank TEXT NOT NULL,
+      account_type TEXT DEFAULT 'Billetera Digital',
+      account_number_enc TEXT NOT NULL,
+      holder_name TEXT NOT NULL,
+      document_id_enc TEXT NOT NULL,
+      llave_bre_b_enc TEXT DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS courier_wallets (
+      courier_id TEXT PRIMARY KEY,
+      balance_cop INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS courier_wallet_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      courier_id TEXT NOT NULL,
+      reference TEXT UNIQUE NOT NULL,
+      type TEXT NOT NULL,
+      amount_cop INTEGER NOT NULL,
+      wompi_transaction_id TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_courier_wallet_ledger_courier ON courier_wallet_ledger(courier_id);
+
+    CREATE TABLE IF NOT EXISTS appointments (
+      id TEXT PRIMARY KEY,
+      reference TEXT UNIQUE,
+      business_id TEXT NOT NULL,
+      service_id TEXT NOT NULL,
+      service_name TEXT DEFAULT '',
+      modality TEXT NOT NULL DEFAULT 'en_local',
+      zone_id TEXT,
+      client_name TEXT DEFAULT '',
+      client_phone TEXT DEFAULT '',
+      appointment_date TEXT DEFAULT '',
+      start_time TEXT DEFAULT '',
+      service_price_cop INTEGER NOT NULL DEFAULT 0,
+      travel_extra_cop INTEGER NOT NULL DEFAULT 0,
+      total_cop INTEGER NOT NULL DEFAULT 0,
+      deposit_cop INTEGER NOT NULL DEFAULT 0,
+      payment_mode TEXT NOT NULL DEFAULT 'anticipo_wompi',
+      payment_status TEXT NOT NULL DEFAULT 'pendiente',
+      status TEXT NOT NULL DEFAULT 'pendiente_confirmacion',
+      wompi_transaction_id TEXT,
+      metadata_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_appointments_business ON appointments(business_id);
+    CREATE INDEX IF NOT EXISTS idx_appointments_reference ON appointments(reference);
+
+    CREATE TABLE IF NOT EXISTS legal_consents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      consent_type TEXT NOT NULL,
+      accepted INTEGER NOT NULL DEFAULT 1,
+      policy_version TEXT NOT NULL DEFAULT '2026-01',
+      ip_address TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_legal_consents_user ON legal_consents(user_id);
+    CREATE INDEX IF NOT EXISTS idx_legal_consents_type ON legal_consents(consent_type);
+
+    CREATE TABLE IF NOT EXISTS pqrs_tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      radicado TEXT UNIQUE NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ABIERTO',
+      due_date_utc TEXT NOT NULL,
+      created_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pqrs_tickets_radicado ON pqrs_tickets(radicado);
+    CREATE INDEX IF NOT EXISTS idx_pqrs_tickets_status ON pqrs_tickets(status);
   `);
 
   // Optional admin seed exclusively from server environment variables
@@ -646,16 +1039,15 @@ export function createAtenntoApp() {
   const app = express();
 
   app.set('trust proxy', 1);
-  // Global 512KB JSON limit; bulk merchant endpoints explicitly mount 15MB parser
+  // Global 100KB JSON limit; 15MB exclusively for bulk /api/merchants/import and controlled 4MB cap for site-settings
   app.use((req, res, next) => {
-    if (
-      req.path === '/api/merchants/import' ||
-      (req.path.startsWith('/api/merchants') &&
-        (req.method === 'POST' || req.method === 'PUT'))
-    ) {
+    if (req.path === '/api/merchants/import' && req.method === 'POST') {
       return express.json({ limit: '15mb' })(req, res, next);
     }
-    return express.json({ limit: '512kb' })(req, res, next);
+    if (req.path === '/api/admin/site-settings' && req.method === 'PUT') {
+      return express.json({ limit: '4mb' })(req, res, next);
+    }
+    return express.json({ limit: '100kb' })(req, res, next);
   });
 
   // Rate limiters (anti-abuse, anti-brute-force, and Gemini cost protection)
@@ -716,6 +1108,80 @@ export function createAtenntoApp() {
       });
     },
   });
+
+  const pqrsRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        ok: false,
+        error: 'Demasiadas radicaciones PQRS desde tu conexión. Espera unos minutos e intenta de nuevo.',
+      });
+    },
+  });
+
+  const bootstrapAdminRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        ok: false,
+        error:
+          'Demasiados intentos en el protocolo de inicialización. Espera 15 minutos antes de reintentar.',
+      });
+    },
+  });
+
+  const confirmDeliveryRateLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        ok: false,
+        error:
+          'Demasiados intentos de confirmación OTP desde tu conexión. Espera unos minutos antes de reintentar.',
+      });
+    },
+  });
+
+  function insertLegalConsentRecord(req, { userId, role, consentType, policyVersion }) {
+    const safeUserId = String(userId || '').trim().slice(0, 160);
+    const safeRole = String(role || 'buyer').trim().slice(0, 40);
+    const safeType = VALID_LEGAL_CONSENT_TYPES.has(consentType) ? consentType : 'buyer_lead';
+    const safeVersion =
+      typeof policyVersion === 'string' && policyVersion.trim()
+        ? policyVersion.trim().slice(0, 40)
+        : '2026-01';
+    const ipAddress = extractClientIp(req);
+    const userAgent = extractClientUserAgent(req);
+    const createdAtUtc = new Date().toISOString();
+
+    const info = db
+      .prepare(
+        `INSERT INTO legal_consents (
+           user_id, role, consent_type, accepted, policy_version, ip_address, user_agent, created_at_utc
+         ) VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
+      )
+      .run(safeUserId, safeRole, safeType, safeVersion, ipAddress, userAgent, createdAtUtc);
+
+    return {
+      id: Number(info.lastInsertRowid),
+      user_id: safeUserId,
+      role: safeRole,
+      consent_type: safeType,
+      accepted: 1,
+      policy_version: safeVersion,
+      ip_address: ipAddress,
+      user_agent: userAgent,
+      created_at_utc: createdAtUtc,
+    };
+  }
 
   // Verify CSRF origin/header when cookie authentication is used on mutating API calls
   function verifyCookieCsrf(req) {
@@ -868,7 +1334,7 @@ export function createAtenntoApp() {
     });
   });
 
-  app.post('/api/auth/bootstrap-admin', async (req, res) => {
+  app.post('/api/auth/bootstrap-admin', bootstrapAdminRateLimiter, async (req, res) => {
     const existingAdmin = db
       .prepare("SELECT id FROM users WHERE LOWER(role) IN ('superadmin', 'admin') LIMIT 1")
       .get();
@@ -909,10 +1375,10 @@ export function createAtenntoApp() {
       });
       return;
     }
-    if (password.length < 6) {
+    if (password.length < 8) {
       res.status(400).json({
         ok: false,
-        error: 'La contraseña maestra debe tener mínimo 6 caracteres.',
+        error: 'La contraseña maestra debe tener mínimo 8 caracteres.',
       });
       return;
     }
@@ -998,10 +1464,19 @@ export function createAtenntoApp() {
       return;
     }
 
-    if (password.length < 6) {
+    if (password.length < 8) {
       res.status(400).json({
         ok: false,
-        error: 'La contraseña debe tener al menos 6 caracteres.',
+        error: 'La contraseña debe tener al menos 8 caracteres.',
+      });
+      return;
+    }
+
+    if (!isExplicitConsentAccepted(body)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Debes aceptar expresamente los Términos y Condiciones y la autorización de Habeas Data (Ley 1581 de 2012) para completar el registro.',
       });
       return;
     }
@@ -1034,19 +1509,41 @@ export function createAtenntoApp() {
     const id = `${role}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const nowIso = new Date().toISOString();
 
-    db.prepare(
-      `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'activo', ?)`,
-    ).run(
-      id,
-      role,
-      name || (email ? email.split('@')[0] : 'Usuario ATENNTO'),
-      hasValidEmail ? email : null,
-      hasValidPhone ? phone : null,
-      passwordHash,
-      merchantId,
-      nowIso,
-    );
+    const defaultConsentType =
+      role === 'owner'
+        ? 'merchant_kyb'
+        : role === 'courier'
+          ? 'courier_kyb_biometric_gps'
+          : 'buyer_lead';
+    const consentType =
+      typeof body.consent_type === 'string' && VALID_LEGAL_CONSENT_TYPES.has(body.consent_type.trim())
+        ? body.consent_type.trim()
+        : defaultConsentType;
+    const policyVersion = extractConsentPolicyVersion(body);
+
+    const createUserAndConsent = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'activo', ?)`,
+      ).run(
+        id,
+        role,
+        name || (email ? email.split('@')[0] : 'Usuario ATENNTO'),
+        hasValidEmail ? email : null,
+        hasValidPhone ? phone : null,
+        passwordHash,
+        merchantId,
+        nowIso,
+      );
+
+      insertLegalConsentRecord(req, {
+        userId: id,
+        role,
+        consentType,
+        policyVersion,
+      });
+    });
+    createUserAndConsent();
 
     const created = sanitizeUser(
       db.prepare('SELECT * FROM users WHERE id = ?').get(id),
@@ -1059,6 +1556,223 @@ export function createAtenntoApp() {
       token,
       user: created,
     });
+  });
+
+  // ==================== LEGAL CONSENTS (LEY 1581 DE 2012) ====================
+  app.post('/api/legal-consents', authRateLimiter, (req, res) => {
+    const authUser = extractAuth(req);
+    const body = req.body || {};
+
+    if (!isExplicitConsentAccepted(body)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'El consentimiento debe ser aceptado explícitamente (accepted: true) conforme a la Ley 1581 de 2012.',
+      });
+      return;
+    }
+
+    const rawConsentType =
+      typeof body.consent_type === 'string'
+        ? body.consent_type.trim()
+        : typeof body.consentType === 'string'
+          ? body.consentType.trim()
+          : '';
+    if (!VALID_LEGAL_CONSENT_TYPES.has(rawConsentType)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'consent_type inválido. Valores permitidos: buyer_lead, merchant_kyb, courier_kyb_biometric_gps.',
+      });
+      return;
+    }
+
+    const rawUserRef =
+      typeof body.user_id === 'string' && body.user_id.trim()
+        ? body.user_id.trim()
+        : typeof body.userId === 'string' && body.userId.trim()
+          ? body.userId.trim()
+          : typeof body.email === 'string' && body.email.trim()
+            ? normalizeEmail(body.email)
+            : typeof body.phone === 'string' && body.phone.trim()
+              ? normalizePhone(body.phone)
+              : authUser?.id || '';
+
+    if (!rawUserRef) {
+      res.status(400).json({
+        ok: false,
+        error: 'Se requiere user_id, correo electrónico o teléfono de referencia para registrar el consentimiento.',
+      });
+      return;
+    }
+
+    const resolvedRole =
+      typeof body.role === 'string' && body.role.trim()
+        ? canonicalRole(body.role)
+        : authUser?.role
+          ? canonicalRole(authUser.role)
+          : rawConsentType === 'merchant_kyb'
+            ? 'owner'
+            : rawConsentType === 'courier_kyb_biometric_gps'
+              ? 'courier'
+              : 'buyer';
+
+    const consent = insertLegalConsentRecord(req, {
+      userId: rawUserRef,
+      role: resolvedRole,
+      consentType: rawConsentType,
+      policyVersion: extractConsentPolicyVersion(body),
+    });
+
+    res.status(201).json({
+      ok: true,
+      consent,
+    });
+  });
+
+  app.get('/api/admin/legal-consents', requireAdmin, (_req, res) => {
+    const consents = db
+      .prepare('SELECT * FROM legal_consents ORDER BY id DESC LIMIT 200')
+      .all();
+    res.json({ ok: true, total: consents.length, consents });
+  });
+
+  // ==================== PQRS (LEY 1480 DE 2011 · RADICADOS PQRS-YYYY-NNNN) ====================
+  app.post('/api/pqrs', pqrsRateLimiter, (req, res) => {
+    const body = req.body || {};
+    const fullName =
+      typeof body.full_name === 'string'
+        ? body.full_name.trim().slice(0, 140)
+        : typeof body.fullName === 'string'
+          ? body.fullName.trim().slice(0, 140)
+          : '';
+    const email = normalizeEmail(body.email || '');
+    const phone =
+      typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : '';
+    const documentId =
+      typeof body.document_id === 'string'
+        ? body.document_id.trim().slice(0, 40)
+        : typeof body.documentId === 'string'
+          ? body.documentId.trim().slice(0, 40)
+          : '';
+    const pqrsType = normalizePqrsType(body.type);
+    const subject =
+      typeof body.subject === 'string' ? body.subject.trim().slice(0, 180) : '';
+    const description =
+      typeof body.description === 'string'
+        ? body.description.trim().slice(0, 4000)
+        : '';
+
+    if (fullName.length < 3) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa tu nombre completo (mínimo 3 caracteres).',
+      });
+      return;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un correo electrónico válido para recibir respuesta a tu PQRS.',
+      });
+      return;
+    }
+    if (normalizePhone(phone).length < 7) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un número de teléfono o WhatsApp válido (mínimo 7 dígitos).',
+      });
+      return;
+    }
+    if (documentId.length < 5) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un número de documento de identidad válido (C.C., C.E. o NIT).',
+      });
+      return;
+    }
+    if (!pqrsType) {
+      res.status(400).json({
+        ok: false,
+        error: 'Tipo de solicitud inválido. Selecciona Petición, Queja, Reclamo o Sugerencia.',
+      });
+      return;
+    }
+    if (subject.length < 4) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un asunto claro (mínimo 4 caracteres).',
+      });
+      return;
+    }
+    if (description.length < 10) {
+      res.status(400).json({
+        ok: false,
+        error: 'Describe detalladamente tu solicitud (mínimo 10 caracteres).',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const year = now.getUTCFullYear();
+    const createdAtUtc = now.toISOString();
+    const dueDateUtc = addBusinessDaysUtc(now, 15);
+
+    const createPqrsTicket = db.transaction(() => {
+      const prefix = `PQRS-${year}-`;
+      const lastRow = db
+        .prepare(
+          'SELECT radicado FROM pqrs_tickets WHERE radicado LIKE ? ORDER BY id DESC LIMIT 1',
+        )
+        .get(`${prefix}%`);
+      let nextSeq = 1;
+      if (lastRow && typeof lastRow.radicado === 'string') {
+        const parts = lastRow.radicado.split('-');
+        const parsedSeq = Number.parseInt(parts[2] || '0', 10);
+        if (Number.isFinite(parsedSeq) && parsedSeq > 0) {
+          nextSeq = parsedSeq + 1;
+        }
+      }
+      const radicado = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+
+      const info = db
+        .prepare(
+          `INSERT INTO pqrs_tickets (
+             radicado, full_name, email, phone, document_id, type, subject, description, status, due_date_utc, created_at_utc
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ABIERTO', ?, ?)`,
+        )
+        .run(
+          radicado,
+          fullName,
+          email,
+          phone,
+          documentId,
+          pqrsType,
+          subject,
+          description,
+          dueDateUtc,
+          createdAtUtc,
+        );
+
+      return db
+        .prepare('SELECT * FROM pqrs_tickets WHERE id = ?')
+        .get(info.lastInsertRowid);
+    });
+
+    const ticket = createPqrsTicket();
+
+    res.status(201).json({
+      ok: true,
+      radicado: ticket.radicado,
+      ticket,
+    });
+  });
+
+  app.get('/api/admin/pqrs', requireAdmin, (_req, res) => {
+    const tickets = db
+      .prepare('SELECT * FROM pqrs_tickets ORDER BY id DESC LIMIT 200')
+      .all();
+    res.json({ ok: true, total: tickets.length, tickets });
   });
 
   // Superadmin-only explicit merchant assignment
@@ -1100,6 +1814,182 @@ export function createAtenntoApp() {
       db.prepare('SELECT * FROM users WHERE id = ?').get(userId),
     );
     res.json({ ok: true, user: updatedUser });
+  });
+
+  // ==================== SITE MEDIA & BANNERS CMS (SQLite app_meta) ====================
+  const SAFE_DATA_IMAGE_RE =
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+  const ALLOWED_SECTOR_KEYS = [
+    'Gastronomía',
+    'Hospedaje',
+    'Comercio',
+    'Servicios y Envíos',
+    'Turismo y Rieles',
+  ];
+
+  function sanitizeMediaImageUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.length > 2_500_000) return '';
+    if (SAFE_DATA_IMAGE_RE.test(trimmed)) return trimmed;
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      return trimmed.slice(0, 600);
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString().slice(0, 1200);
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function sanitizeBannerLinkUrl(raw) {
+    if (typeof raw !== 'string') return '#directorio';
+    const trimmed = raw.trim();
+    if (!trimmed) return '#directorio';
+    if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+      return trimmed.slice(0, 400);
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString().slice(0, 1000);
+      }
+    } catch {
+      return '#directorio';
+    }
+    return '#directorio';
+  }
+
+  function sanitizeSiteSettingsInput(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawBanners = Array.isArray(src.promoBanners) ? src.promoBanners : [];
+    const promoBanners = rawBanners.slice(0, 10).map((item, idx) => {
+      const b = item && typeof item === 'object' ? item : {};
+      const id =
+        typeof b.id === 'string' && b.id.trim()
+          ? b.id.trim().slice(0, 64)
+          : `banner-${idx + 1}`;
+      return {
+        id,
+        title: typeof b.title === 'string' ? b.title.trim().slice(0, 120) : '',
+        subtitle:
+          typeof b.subtitle === 'string' ? b.subtitle.trim().slice(0, 220) : '',
+        linkUrl: sanitizeBannerLinkUrl(b.linkUrl),
+        imageUrl: sanitizeMediaImageUrl(b.imageUrl),
+        active: b.active !== false,
+      };
+    });
+
+    const rawSectors =
+      src.sectorThumbnails && typeof src.sectorThumbnails === 'object'
+        ? src.sectorThumbnails
+        : {};
+    const sectorThumbnails = {};
+    for (const sectorKey of ALLOWED_SECTOR_KEYS) {
+      const cleanUrl = sanitizeMediaImageUrl(rawSectors[sectorKey]);
+      if (cleanUrl) {
+        sectorThumbnails[sectorKey] = cleanUrl;
+      }
+    }
+
+    const rawGalleries =
+      src.homeGalleries && typeof src.homeGalleries === 'object'
+        ? src.homeGalleries
+        : {};
+    const sanitizeSlot = (slotRaw) => {
+      const s = slotRaw && typeof slotRaw === 'object' ? slotRaw : {};
+      const images = Array.isArray(s.images)
+        ? s.images
+            .map((imgUrl) => sanitizeMediaImageUrl(imgUrl))
+            .filter(Boolean)
+            .slice(0, 12)
+        : [];
+      const parsedInterval = Number(s.intervalSeconds);
+      const intervalSeconds = Number.isFinite(parsedInterval)
+        ? Math.max(2, Math.min(30, Math.round(parsedInterval)))
+        : 5;
+      return {
+        images,
+        intervalSeconds,
+        autoPlay: s.autoPlay !== false,
+      };
+    };
+    const homeGalleries = {
+      hero: sanitizeSlot(rawGalleries.hero),
+      aquifue: sanitizeSlot(rawGalleries.aquifue),
+      ruraltech: sanitizeSlot(rawGalleries.ruraltech),
+    };
+
+    return {
+      heroBackgroundUrl: sanitizeMediaImageUrl(src.heroBackgroundUrl),
+      heroCaption:
+        typeof src.heroCaption === 'string'
+          ? src.heroCaption.trim().slice(0, 120)
+          : '',
+      heroHeadline:
+        typeof src.heroHeadline === 'string'
+          ? src.heroHeadline.trim().slice(0, 160)
+          : '',
+      brandLogoUrl: sanitizeMediaImageUrl(src.brandLogoUrl),
+      institutionalShieldUrl: sanitizeMediaImageUrl(src.institutionalShieldUrl),
+      promoBanners,
+      sectorThumbnails,
+      homeGalleries,
+    };
+  }
+
+  app.get('/api/site-settings', (_req, res) => {
+    const row = db
+      .prepare('SELECT value, updated_at FROM app_meta WHERE key = ? LIMIT 1')
+      .get('site_settings');
+    if (!row) {
+      res.json({ ok: true, settings: null, updatedAt: null });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(row.value);
+      res.json({
+        ok: true,
+        settings: sanitizeSiteSettingsInput(parsed),
+        updatedAt: row.updated_at,
+      });
+    } catch {
+      res.json({ ok: true, settings: null, updatedAt: null });
+    }
+  });
+
+  app.put('/api/admin/site-settings', requireAdmin, (req, res) => {
+    const rawSettings =
+      req.body && typeof req.body.settings === 'object'
+        ? req.body.settings
+        : req.body;
+    if (!rawSettings || typeof rawSettings !== 'object') {
+      res.status(400).json({
+        ok: false,
+        error: 'Configuración visual inválida.',
+      });
+      return;
+    }
+    const sanitized = sanitizeSiteSettingsInput(rawSettings);
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO app_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at`,
+    ).run('site_settings', JSON.stringify(sanitized), now);
+
+    res.json({
+      ok: true,
+      settings: sanitized,
+      updatedAt: now,
+    });
   });
 
   app.post('/api/auth/login', authRateLimiter, async (req, res) => {
@@ -1196,7 +2086,7 @@ export function createAtenntoApp() {
     res.json({ ok: true });
   });
 
-  // Strip accidental credential fields and private KYB document captures for public visitors
+  // Strip accidental credential fields, top-level banking info for public visitors, and mask PII
   function sanitizeMerchantForResponse(rawObj, { includePrivate = false } = {}) {
     if (!rawObj || typeof rawObj !== 'object') return rawObj;
     const {
@@ -1209,23 +2099,162 @@ export function createAtenntoApp() {
       ...rest
     } = rawObj;
 
-    if (!includePrivate && rest.kyb && typeof rest.kyb === 'object') {
-      const {
-        rutDocument: _rut,
-        counterSelfiePhoto: _selfie,
-        utilityBillPhoto: _bill,
-        ownerCedula: _ced,
-        ownerCedulaIssueDate: _cedDate,
-        legalRepCedula: _repCed,
-        receiverAccount: _acc,
-        accountNumber: _accNum,
-        ...publicKyb
-      } = rest.kyb;
-      rest.kyb = publicKyb;
+    if (!includePrivate) {
+      // NUNCA exponer cuentas bancarias ni configuración de facturación a visitantes públicos
+      delete rest.receiverAccount;
+      delete rest.billingConfig;
+
+      if (rest.kyb && typeof rest.kyb === 'object') {
+        const {
+          rutDocument: _rut,
+          counterSelfiePhoto: _selfie,
+          utilityBillPhoto: _bill,
+          ownerCedula: _ced,
+          ownerCedulaIssueDate: _cedDate,
+          legalRepCedula: _repCed,
+          receiverAccount: _acc,
+          accountNumber: _accNum,
+          ...publicKyb
+        } = rest.kyb;
+        rest.kyb = publicKyb;
+      }
+    } else {
+      // Incluso para propietario/admin, retornar SIEMPRE cuentas y cédulas enmascaradas (****1234)
+      if (rest.receiverAccount && typeof rest.receiverAccount === 'object') {
+        rest.receiverAccount = maskBankAccountForClient(rest.receiverAccount);
+      }
+      if (rest.kyb && typeof rest.kyb === 'object') {
+        rest.kyb = {
+          ...rest.kyb,
+          ...(rest.kyb.ownerCedula
+            ? { ownerCedula: maskSensitiveIdentifier(rest.kyb.ownerCedula) }
+            : {}),
+          ...(rest.kyb.legalRepCedula
+            ? { legalRepCedula: maskSensitiveIdentifier(rest.kyb.legalRepCedula) }
+            : {}),
+        };
+      }
     }
 
     return rest;
   }
+
+  // ==================== COURIER PAYOUT ACCOUNT VAULT (AES-256-GCM) ====================
+  app.get('/api/couriers/payout-account', requireAuth, (req, res) => {
+    const row = db
+      .prepare('SELECT * FROM courier_payout_accounts WHERE user_id = ? LIMIT 1')
+      .get(req.user.id);
+    if (!row) {
+      res.json({ ok: true, payoutAccount: null });
+      return;
+    }
+    res.json({
+      ok: true,
+      payoutAccount: {
+        bank: row.bank,
+        accountType: row.account_type || 'Billetera Digital',
+        accountNumber: maskSensitiveIdentifier(row.account_number_enc),
+        holderName: row.holder_name,
+        documentId: maskSensitiveIdentifier(row.document_id_enc),
+        ...(row.llave_bre_b_enc
+          ? { llaveBreB: maskSensitiveIdentifier(row.llave_bre_b_enc) }
+          : {}),
+        updatedAt: row.updated_at,
+      },
+    });
+  });
+
+  app.put('/api/couriers/payout-account', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    if (role !== 'courier' && role !== 'superadmin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Solo un mandadero autorizado o administrador puede registrar cuenta receptora.',
+      });
+      return;
+    }
+
+    const body = req.body || {};
+    const targetUserId =
+      role === 'superadmin' && typeof body.userId === 'string' && body.userId.trim()
+        ? body.userId.trim()
+        : req.user.id;
+    const bank = typeof body.bank === 'string' ? body.bank.trim().slice(0, 60) : '';
+    const accountType =
+      typeof body.accountType === 'string' && body.accountType.trim()
+        ? body.accountType.trim().slice(0, 40)
+        : 'Billetera Digital';
+    const rawAccount =
+      typeof body.accountNumber === 'string' ? body.accountNumber.trim().slice(0, 60) : '';
+    const holderName =
+      typeof body.holderName === 'string' ? body.holderName.trim().slice(0, 120) : req.user.name || '';
+    const rawDoc =
+      typeof body.documentId === 'string' ? body.documentId.trim().slice(0, 40) : '';
+    const rawLlave =
+      typeof body.llaveBreB === 'string' ? body.llaveBreB.trim().slice(0, 80) : '';
+
+    const existing = db
+      .prepare('SELECT * FROM courier_payout_accounts WHERE user_id = ? LIMIT 1')
+      .get(targetUserId);
+
+    if (!bank) {
+      res.status(400).json({ ok: false, error: 'Selecciona el banco o billetera.' });
+      return;
+    }
+    const cleanAccDigits = rawAccount.replace(/\D/g, '');
+    if (!isMaskedPii(rawAccount) && cleanAccDigits.length < 7) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa un número de cuenta o celular válido (mínimo 7 dígitos).',
+      });
+      return;
+    }
+
+    const encryptedAcc = preserveOrEncryptField(rawAccount, existing?.account_number_enc);
+    const encryptedDoc = preserveOrEncryptField(rawDoc, existing?.document_id_enc);
+    const encryptedLlave = rawLlave
+      ? preserveOrEncryptField(rawLlave, existing?.llave_bre_b_enc)
+      : existing?.llave_bre_b_enc || '';
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO courier_payout_accounts (
+         user_id, bank, account_type, account_number_enc, holder_name, document_id_enc, llave_bre_b_enc, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         bank = excluded.bank,
+         account_type = excluded.account_type,
+         account_number_enc = excluded.account_number_enc,
+         holder_name = excluded.holder_name,
+         document_id_enc = excluded.document_id_enc,
+         llave_bre_b_enc = excluded.llave_bre_b_enc,
+         updated_at = excluded.updated_at`,
+    ).run(
+      targetUserId,
+      bank,
+      accountType,
+      encryptedAcc,
+      holderName || 'Mandadero ATENNTO',
+      encryptedDoc,
+      encryptedLlave,
+      nowIso,
+    );
+
+    res.json({
+      ok: true,
+      payoutAccount: {
+        bank,
+        accountType,
+        accountNumber: maskSensitiveIdentifier(encryptedAcc),
+        holderName: holderName || 'Mandadero ATENNTO',
+        documentId: maskSensitiveIdentifier(encryptedDoc),
+        ...(encryptedLlave
+          ? { llaveBreB: maskSensitiveIdentifier(encryptedLlave) }
+          : {}),
+        updatedAt: nowIso,
+      },
+    });
+  });
 
   // ==================== MERCHANTS CRUD + IMPORT/EXPORT ====================
   app.get('/api/merchants', (req, res) => {
@@ -1383,10 +2412,23 @@ export function createAtenntoApp() {
           typeof item.publicStatus === 'string' && item.publicStatus.trim()
             ? item.publicStatus.trim()
             : 'activo';
-        const record = { ...item, id: cleanId, publicStatus: status };
-        const exists = checkExists.get(cleanId);
+        const existsRow = db
+          .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
+          .get(cleanId);
+        let prevObj = null;
+        if (existsRow) {
+          try {
+            prevObj = JSON.parse(existsRow.data_json);
+          } catch {
+            prevObj = null;
+          }
+        }
+        const record = encryptMerchantSensitiveFields(
+          { ...item, id: cleanId, publicStatus: status },
+          prevObj,
+        );
         upsertStmt.run(cleanId, JSON.stringify(record), status, nowIso);
-        if (exists) {
+        if (existsRow) {
           updated += 1;
         } else {
           inserted += 1;
@@ -1448,6 +2490,24 @@ export function createAtenntoApp() {
     }
 
     const admin = role === 'superadmin';
+    const hasMerchantKybConsentInReq =
+      isExplicitConsentAccepted(body) || isExplicitConsentAccepted(merchantInput);
+    if (!admin && !hasMerchantKybConsentInReq) {
+      const existingConsent = db
+        .prepare(
+          `SELECT id FROM legal_consents WHERE user_id = ? AND consent_type = 'merchant_kyb' AND accepted = 1 LIMIT 1`,
+        )
+        .get(user.id);
+      if (!existingConsent) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Debes aceptar expresamente la autorización de tratamiento de datos (Ley 1581) para radicar el registro KYB de tu comercio.',
+        });
+        return;
+      }
+    }
+
     const id =
       typeof merchantInput.id === 'string' && merchantInput.id.trim().length > 0
         ? merchantInput.id.trim().slice(0, 120)
@@ -1475,9 +2535,16 @@ export function createAtenntoApp() {
       }
     }
 
-    const sanitizedInput = sanitizeMerchantForResponse(merchantInput, {
-      includePrivate: true,
-    });
+    const sanitizedInput = {
+      ...merchantInput,
+    };
+    delete sanitizedInput.password;
+    delete sanitizedInput.passwordHash;
+    delete sanitizedInput.password_hash;
+    delete sanitizedInput.secret;
+    delete sanitizedInput.token;
+    delete sanitizedInput.privateKey;
+
     const status = admin
       ? typeof sanitizedInput.publicStatus === 'string' &&
         sanitizedInput.publicStatus.trim()
@@ -1485,13 +2552,16 @@ export function createAtenntoApp() {
         : 'activo'
       : existingRow?.status || 'pendiente_aprobacion';
 
-    const record = {
-      ...(existingObj || {}),
-      ...sanitizedInput,
-      id,
-      ownerId: admin ? sanitizedInput.ownerId || user.id : user.id,
-      publicStatus: status,
-    };
+    const record = encryptMerchantSensitiveFields(
+      {
+        ...(existingObj || {}),
+        ...sanitizedInput,
+        id,
+        ownerId: admin ? sanitizedInput.ownerId || user.id : user.id,
+        publicStatus: status,
+      },
+      existingObj,
+    );
 
     const nowIso = new Date().toISOString();
     db.prepare(
@@ -1502,6 +2572,15 @@ export function createAtenntoApp() {
          status = excluded.status,
          updated_at = excluded.updated_at`,
     ).run(id, JSON.stringify(record), status, nowIso);
+
+    if (hasMerchantKybConsentInReq) {
+      insertLegalConsentRecord(req, {
+        userId: user.id,
+        role,
+        consentType: 'merchant_kyb',
+        policyVersion: extractConsentPolicyVersion(body.merchant || body),
+      });
+    }
 
     if (role === 'owner' && !user.merchant_id) {
       db.prepare('UPDATE users SET merchant_id = ? WHERE id = ?').run(id, user.id);
@@ -1550,16 +2629,23 @@ export function createAtenntoApp() {
     }
 
     const body = req.body || {};
-    const patch = sanitizeMerchantForResponse(
-      body.merchant && typeof body.merchant === 'object' ? body.merchant : body,
-      { includePrivate: true },
-    );
+    const rawPatch =
+      body.merchant && typeof body.merchant === 'object' ? { ...body.merchant } : { ...body };
+    delete rawPatch.password;
+    delete rawPatch.passwordHash;
+    delete rawPatch.password_hash;
+    delete rawPatch.secret;
+    delete rawPatch.token;
+    delete rawPatch.privateKey;
 
-    const merged = {
-      ...(existingObj || {}),
-      ...patch,
-      id: merchantId,
-    };
+    const merged = encryptMerchantSensitiveFields(
+      {
+        ...(existingObj || {}),
+        ...rawPatch,
+        id: merchantId,
+      },
+      existingObj,
+    );
 
     const currentStatus = existingRow?.status || existingObj?.publicStatus || 'pendiente_aprobacion';
     let nextStatus =
@@ -1956,6 +3042,16 @@ export function createAtenntoApp() {
         ? computeWompiIntegritySignature(reference, Math.round(total * 100), 'COP')
         : null;
 
+    if (paymentMethod === 'wompi' && IS_PRODUCTION && !wompiIntegritySignature) {
+      db.prepare('DELETE FROM orders WHERE id = ?').run(createdRow.id);
+      res.status(503).json({
+        ok: false,
+        error:
+          'WOMPI_INTEGRITY_SECRET no configurado en producción. No es posible autorizar pagos en línea sin firma de integridad.',
+      });
+      return;
+    }
+
     res.status(201).json({
       ok: true,
       order: formatOrderRow(createdRow),
@@ -2006,7 +3102,11 @@ export function createAtenntoApp() {
   });
 
   // Server-side OTP verification + cash reconciliation for delivery confirmation
-  app.post('/api/orders/:reference/confirm-delivery', requireAuth, (req, res) => {
+  app.post(
+    '/api/orders/:reference/confirm-delivery',
+    confirmDeliveryRateLimiter,
+    requireAuth,
+    (req, res) => {
     const user = req.user;
     const role = canonicalRole(user.role);
     if (role !== 'courier' && role !== 'superadmin') {
@@ -2068,8 +3168,18 @@ export function createAtenntoApp() {
 
     let cashCollected = null;
     if (order.payment_method === 'efectivo') {
-      const providedCash = Number(req.body?.cash_collected);
-      if (!Number.isFinite(providedCash) || Math.round(providedCash) !== Math.round(Number(order.total))) {
+      const rawCash =
+        req.body?.cash_collected !== undefined
+          ? req.body.cash_collected
+          : req.body?.cashCollectedCop;
+      const providedCash = Number(rawCash);
+      if (
+        rawCash === undefined ||
+        rawCash === null ||
+        rawCash === '' ||
+        !Number.isFinite(providedCash) ||
+        Math.round(providedCash) !== Math.round(Number(order.total))
+      ) {
         res.status(400).json({
           ok: false,
           error: `Conciliación de efectivo requerida: debes confirmar el recaudo exacto de $${Math.round(Number(order.total)).toLocaleString('es-CO')} COP.`,
@@ -2132,7 +3242,305 @@ export function createAtenntoApp() {
     });
   });
 
-  // Wompi server-to-server webhook with SHA-256 checksum verification
+  // Server-authoritative Wompi Payment Intents (Membresías, Auditoría WhatsApp, Recargas Mandadero y Anticipos de Citas)
+  app.post('/api/wompi/payment-intents', orderRateLimiter, (req, res) => {
+    const authUser = extractAuth(req);
+    const body = req.body || {};
+    const flowType = typeof body.flowType === 'string' ? body.flowType.trim() : '';
+    const entityId = typeof body.entityId === 'string' ? body.entityId.trim().slice(0, 120) : '';
+
+    let amountCop = 0;
+    let reference = '';
+    let offerId = null;
+    let concepto = '';
+    let resolvedFlowType = flowType;
+    const metadata = {};
+
+    if (flowType === 'membresia_comercio' || flowType === 'auditoria_whatsapp') {
+      if (!authUser) {
+        res.status(401).json({
+          ok: false,
+          error: 'Inicia sesión como comerciante o administrador para contratar un plan.',
+        });
+        return;
+      }
+      const role = canonicalRole(authUser.role);
+      const rawOfferId = typeof body.offerId === 'string' ? body.offerId.trim() : '';
+      const offer = AUTHORITATIVE_WOMPI_OFFERS[rawOfferId];
+      if (!offer) {
+        res.status(400).json({ ok: false, error: 'Plan u oferta comercial inválida.' });
+        return;
+      }
+      if (!entityId) {
+        res.status(400).json({ ok: false, error: 'ID de comercio requerido.' });
+        return;
+      }
+      const merchantRow = db
+        .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
+        .get(entityId);
+      if (!merchantRow) {
+        res.status(404).json({ ok: false, error: 'Comercio no encontrado en el servidor.' });
+        return;
+      }
+      let merchantObj = {};
+      try {
+        merchantObj = JSON.parse(merchantRow.data_json);
+      } catch {
+        merchantObj = {};
+      }
+      const ownsMerchant =
+        role === 'superadmin' ||
+        merchantObj.ownerId === authUser.id ||
+        authUser.merchant_id === entityId;
+      if (!ownsMerchant) {
+        res.status(403).json({
+          ok: false,
+          error: 'No tienes permisos para facturar planes sobre este comercio.',
+        });
+        return;
+      }
+      amountCop = offer.amountCop;
+      resolvedFlowType = offer.flowType;
+      offerId = offer.offerId;
+      reference = `${offer.prefix}${entityId}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      concepto = `${offer.shortTitle} — ${merchantObj.nombre || entityId}`;
+      metadata.planTarget = offer.planTarget;
+      metadata.businessName = merchantObj.nombre || entityId;
+    } else if (flowType === 'recarga_mandadero') {
+      if (!authUser) {
+        res.status(401).json({
+          ok: false,
+          error: 'Inicia sesión como mandadero o administrador para recargar cupo operativo.',
+        });
+        return;
+      }
+      const role = canonicalRole(authUser.role);
+      if (role !== 'courier' && role !== 'superadmin') {
+        res.status(403).json({ ok: false, error: 'Solo mandaderos pueden recargar cupo.' });
+        return;
+      }
+      const targetCourierId = role === 'superadmin' && entityId ? entityId : authUser.id;
+      const requestedAmount = Math.round(Number(body.amountCop));
+      if (
+        !Number.isFinite(requestedAmount) ||
+        requestedAmount < MIN_COURIER_RECHARGE_COP ||
+        requestedAmount > MAX_COURIER_RECHARGE_COP ||
+        requestedAmount % 1000 !== 0
+      ) {
+        res.status(400).json({
+          ok: false,
+          error: `Monto de recarga inválido. Debe ser múltiplo de $1.000 entre $${MIN_COURIER_RECHARGE_COP.toLocaleString('es-CO')} y $${MAX_COURIER_RECHARGE_COP.toLocaleString('es-CO')} COP.`,
+        });
+        return;
+      }
+      amountCop = requestedAmount;
+      reference = `AT-MAND-${targetCourierId}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      concepto = `Recarga Cupo Mandadero Aquí Fue — ${authUser.name || targetCourierId}`;
+      metadata.courierId = targetCourierId;
+    } else if (flowType === 'anticipo_cita') {
+      if (!entityId) {
+        res.status(400).json({ ok: false, error: 'ID de comercio requerido para agendar cita.' });
+        return;
+      }
+      const serviceId = typeof body.serviceId === 'string' ? body.serviceId.trim() : '';
+      const paymentMode =
+        body.paymentMode === 'pago_total_wompi' ? 'pago_total_wompi' : 'anticipo_wompi';
+      const modality = body.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local';
+      const requestedZoneId = typeof body.zoneId === 'string' ? body.zoneId.trim() : 'urbano';
+      if (!serviceId) {
+        res.status(400).json({ ok: false, error: 'Servicio de cita requerido.' });
+        return;
+      }
+      const merchantRow = db
+        .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+        .get(entityId);
+      if (!merchantRow) {
+        res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
+        return;
+      }
+      let merchantObj = {};
+      try {
+        merchantObj = JSON.parse(merchantRow.data_json);
+      } catch {
+        merchantObj = {};
+      }
+      const catalog = Array.isArray(merchantObj.catalog) ? merchantObj.catalog : [];
+      const serviceObj = catalog.find(
+        (c) => c && (String(c.id || '') === serviceId || String(c.nombre || '') === serviceId),
+      );
+      if (!serviceObj) {
+        res.status(404).json({ ok: false, error: 'Servicio no encontrado en el catálogo del comercio.' });
+        return;
+      }
+      const fullServicePrice = parseCopPrice(serviceObj.precio);
+      if (fullServicePrice <= 0) {
+        res.status(400).json({ ok: false, error: 'El servicio no tiene un precio COP válido.' });
+        return;
+      }
+
+      // Recargo autoritativo de desplazamiento para citas a domicilio (espejo de AppointmentBookingModal)
+      let travelExtraCop = 0;
+      let resolvedZone = null;
+      if (modality === 'a_domicilio') {
+        resolvedZone = resolveCanonicalBookingHomeZone(requestedZoneId);
+        const customZoneOverride = merchantObj.bookingConfig?.customZoneExtras?.[resolvedZone.id];
+        const baseZoneFee =
+          typeof customZoneOverride === 'number' &&
+          Number.isFinite(customZoneOverride) &&
+          customZoneOverride >= 0
+            ? Math.min(500000, Math.round(customZoneOverride))
+            : resolvedZone.extraCop;
+        const serviceHomeFee = Math.max(
+          0,
+          Math.min(500000, Math.round(Number(serviceObj.homeServiceExtraCop) || 0)),
+        );
+        travelExtraCop = baseZoneFee + serviceHomeFee;
+      }
+
+      const totalAppointmentCop = fullServicePrice + travelExtraCop;
+
+      const depositPercentageRaw = Number(
+        serviceObj.depositPercentage ??
+          merchantObj.bookingConfig?.depositPercentage ??
+          serviceObj.depositPercent ??
+          merchantObj.bookingConfig?.depositPercent ??
+          30,
+      );
+      const safeDepositPercentage =
+        Number.isFinite(depositPercentageRaw) &&
+        depositPercentageRaw >= 10 &&
+        depositPercentageRaw <= 100
+          ? depositPercentageRaw
+          : 30;
+      const computedDeposit = Math.max(
+        5000,
+        Math.round((totalAppointmentCop * safeDepositPercentage) / 100),
+      );
+      amountCop =
+        paymentMode === 'pago_total_wompi'
+          ? totalAppointmentCop
+          : Math.min(totalAppointmentCop, computedDeposit);
+      reference = `ATN-CITA-${entityId.slice(0, 24)}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      concepto = `${paymentMode === 'pago_total_wompi' ? 'Pago cita' : 'Anticipo cita'}: ${serviceObj.nombre || serviceId} en ${merchantObj.nombre || entityId}`;
+      const appointmentId =
+        typeof body.appointmentId === 'string' && body.appointmentId.trim()
+          ? body.appointmentId.trim().slice(0, 120)
+          : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      metadata.appointmentId = appointmentId;
+      metadata.serviceId = String(serviceObj.id || serviceId);
+      metadata.serviceName = String(serviceObj.nombre || serviceId);
+      metadata.modality = modality;
+      metadata.zoneId = resolvedZone ? resolvedZone.id : null;
+      metadata.servicePriceCop = fullServicePrice;
+      metadata.travelExtraCop = travelExtraCop;
+      metadata.totalCop = totalAppointmentCop;
+      metadata.depositPercentage = safeDepositPercentage;
+      metadata.paymentMode = paymentMode;
+      metadata.clientName =
+        typeof body.clientName === 'string' ? body.clientName.trim().slice(0, 120) : '';
+      metadata.clientPhone =
+        typeof body.clientPhone === 'string' ? body.clientPhone.trim().slice(0, 32) : '';
+      metadata.appointmentDate =
+        typeof body.date === 'string' ? body.date.trim().slice(0, 20) : '';
+      metadata.startTime =
+        typeof body.startTime === 'string' ? body.startTime.trim().slice(0, 10) : '';
+    } else {
+      res.status(400).json({ ok: false, error: 'Tipo de flujo de pago Wompi no soportado.' });
+      return;
+    }
+
+    const amountInCents = Math.round(amountCop * 100);
+    const integrity = computeWompiIntegritySignature(reference, amountInCents, 'COP');
+    if (IS_PRODUCTION && !integrity) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'WOMPI_INTEGRITY_SECRET no configurado en producción. No se puede abrir la pasarela sin firma de integridad.',
+      });
+      return;
+    }
+
+    const saveIntentTx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO payment_intents (
+           reference, flow_type, entity_id, user_id, offer_id, amount_cop, currency, status, metadata_json
+         ) VALUES (?, ?, ?, ?, ?, ?, 'COP', 'pendiente', ?)`,
+      ).run(
+        reference,
+        resolvedFlowType,
+        entityId || authUser?.id || 'unknown',
+        authUser?.id || null,
+        offerId,
+        amountCop,
+        JSON.stringify(metadata),
+      );
+
+      if (resolvedFlowType === 'anticipo_cita') {
+        const nowIso = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO appointments (
+             id, reference, business_id, service_id, service_name, modality, zone_id,
+             client_name, client_phone, appointment_date, start_time,
+             service_price_cop, travel_extra_cop, total_cop, deposit_cop,
+             payment_mode, payment_status, status, metadata_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendiente', 'pendiente_confirmacion', ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             reference = excluded.reference,
+             service_price_cop = excluded.service_price_cop,
+             travel_extra_cop = excluded.travel_extra_cop,
+             total_cop = excluded.total_cop,
+             deposit_cop = excluded.deposit_cop,
+             payment_mode = excluded.payment_mode,
+             metadata_json = excluded.metadata_json,
+             updated_at = excluded.updated_at`,
+        ).run(
+          metadata.appointmentId,
+          reference,
+          entityId,
+          metadata.serviceId,
+          metadata.serviceName,
+          metadata.modality,
+          metadata.zoneId,
+          metadata.clientName || '',
+          metadata.clientPhone || '',
+          metadata.appointmentDate || '',
+          metadata.startTime || '',
+          metadata.servicePriceCop,
+          metadata.travelExtraCop,
+          metadata.totalCop,
+          amountCop,
+          metadata.paymentMode,
+          JSON.stringify(metadata),
+          nowIso,
+          nowIso,
+        );
+      }
+    });
+    saveIntentTx();
+
+    res.status(201).json({
+      ok: true,
+      reference,
+      flowType: resolvedFlowType,
+      amountCop,
+      amountInCents,
+      currency: 'COP',
+      concept: concepto,
+      concepto,
+      integrity,
+      ...(resolvedFlowType === 'anticipo_cita'
+        ? {
+            appointmentId: metadata.appointmentId,
+            servicePriceCop: metadata.servicePriceCop,
+            travelExtraCop: metadata.travelExtraCop,
+            totalCop: metadata.totalCop,
+            depositPercentage: metadata.depositPercentage,
+          }
+        : {}),
+    });
+  });
+
+  // Wompi server-to-server webhook with SHA-256 checksum verification (Orders + Payment Intents)
   app.post('/api/wompi/webhook', (req, res) => {
     const eventBody = req.body || {};
     const headerChecksum = req.headers['x-event-checksum'];
@@ -2157,48 +3565,235 @@ export function createAtenntoApp() {
     const txStatus = String(tx.status || '').toUpperCase();
     const txAmountInCents = Number(tx.amount_in_cents || 0);
 
+    // 1. Verificar si corresponde a una orden Carriel en `orders`
     const order = db
       .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
       .get(reference);
 
-    if (!order) {
-      res.status(200).json({ ok: true, ignored: true, reason: 'Referencia no asociada a una orden Carriel.' });
+    if (order) {
+      const expectedAmountInCents = Math.round(Number(order.total) * 100);
+      if (txStatus === 'APPROVED' && txAmountInCents !== expectedAmountInCents) {
+        db.prepare(
+          `UPDATE orders SET payment_status = 'monto_discrepante', wompi_transaction_id = ? WHERE id = ?`,
+        ).run(txId || null, order.id);
+        res.status(409).json({
+          ok: false,
+          error: 'El monto pagado en Wompi no coincide con el total autorizado en el servidor.',
+        });
+        return;
+      }
+
+      let nextPaymentStatus = order.payment_status;
+      let nextOrderStatus = order.status;
+      if (txStatus === 'APPROVED') {
+        nextPaymentStatus = 'aprobado';
+      } else if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
+        nextPaymentStatus = 'rechazado';
+        if (order.status === 'pendiente_despacho') {
+          nextOrderStatus = 'cancelado';
+        }
+      }
+
+      db.prepare(
+        `UPDATE orders
+         SET payment_status = ?, status = ?, wompi_transaction_id = ?
+         WHERE id = ?`,
+      ).run(nextPaymentStatus, nextOrderStatus, txId || order.wompi_transaction_id, order.id);
+
+      res.json({ ok: true, kind: 'order', reference, payment_status: nextPaymentStatus });
       return;
     }
 
-    const expectedAmountInCents = Math.round(Number(order.total) * 100);
-    if (txStatus === 'APPROVED' && txAmountInCents !== expectedAmountInCents) {
-      db.prepare(
-        `UPDATE orders SET payment_status = 'monto_discrepante', wompi_transaction_id = ? WHERE id = ?`,
-      ).run(txId || null, order.id);
-      res.status(409).json({
-        ok: false,
-        error: 'El monto pagado en Wompi no coincide con el total autorizado en el servidor.',
+    // 2. Verificar si corresponde a un Payment Intent (Plan, Auditoría, Recarga o Cita)
+    const intent = db
+      .prepare('SELECT * FROM payment_intents WHERE reference = ? LIMIT 1')
+      .get(reference);
+
+    if (!intent) {
+      res.status(200).json({
+        ok: true,
+        ignored: true,
+        reason: 'Referencia no asociada a una orden ni intención de pago registrada.',
       });
       return;
     }
 
-    let nextPaymentStatus = order.payment_status;
-    let nextOrderStatus = order.status;
-    if (txStatus === 'APPROVED') {
-      nextPaymentStatus = 'aprobado';
-      if (nextOrderStatus === 'pendiente_despacho') {
-        nextOrderStatus = 'pendiente_despacho';
-      }
-    } else if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
-      nextPaymentStatus = 'rechazado';
-      if (order.status === 'pendiente_despacho') {
-        nextOrderStatus = 'cancelado';
-      }
+    const expectedIntentCents = Math.round(Number(intent.amount_cop) * 100);
+    if (txStatus === 'APPROVED' && txAmountInCents !== expectedIntentCents) {
+      db.prepare(
+        `UPDATE payment_intents
+         SET status = 'monto_discrepante', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+      ).run(txId || null, intent.id);
+      res.status(409).json({
+        ok: false,
+        error: 'El monto pagado en Wompi no coincide con el monto oficial de la intención de pago.',
+      });
+      return;
     }
 
-    db.prepare(
-      `UPDATE orders
-       SET payment_status = ?, status = ?, wompi_transaction_id = ?
-       WHERE id = ?`,
-    ).run(nextPaymentStatus, nextOrderStatus, txId || order.wompi_transaction_id, order.id);
+    if (txStatus === 'APPROVED') {
+      let alreadyApplied = false;
+      const applyIntentApproval = db.transaction(() => {
+        // Actualización atómica condicional para garantizar idempotencia estricta ante webhooks duplicados
+        const intentUpdate = db
+          .prepare(
+            `UPDATE payment_intents
+             SET status = 'aprobado', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND status != 'aprobado'`,
+          )
+          .run(txId || intent.wompi_transaction_id, intent.id);
 
-    res.json({ ok: true, reference, payment_status: nextPaymentStatus });
+        if (intentUpdate.changes === 0) {
+          alreadyApplied = true;
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        let intentMeta = {};
+        try {
+          intentMeta = intent.metadata_json ? JSON.parse(intent.metadata_json) : {};
+        } catch {
+          intentMeta = {};
+        }
+
+        if (
+          intent.flow_type === 'membresia_comercio' ||
+          intent.flow_type === 'auditoria_whatsapp'
+        ) {
+          const merchantRow = db
+            .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+            .get(intent.entity_id);
+          if (merchantRow) {
+            let merchantObj = {};
+            try {
+              merchantObj = JSON.parse(merchantRow.data_json);
+            } catch {
+              merchantObj = {};
+            }
+            const offer = intent.offer_id
+              ? AUTHORITATIVE_WOMPI_OFFERS[intent.offer_id]
+              : null;
+            if (intent.flow_type === 'membresia_comercio' && offer?.planTarget) {
+              merchantObj.plan = offer.planTarget;
+              merchantObj.planSinAsignar = false;
+              merchantObj.planValidUntil = Date.now() + PLAN_DURATION_MS;
+            } else if (intent.flow_type === 'auditoria_whatsapp') {
+              merchantObj.whatsappAuditContracted = {
+                active: true,
+                dateTs: Date.now(),
+                transactionId: txId || reference,
+              };
+            }
+            db.prepare(
+              `UPDATE merchants SET data_json = ?, updated_at = ? WHERE id = ?`,
+            ).run(JSON.stringify(merchantObj), nowIso, merchantRow.id);
+          }
+        } else if (intent.flow_type === 'recarga_mandadero') {
+          const courierId = String(intentMeta.courierId || intent.entity_id || '').trim();
+          const creditAmount = Math.max(0, Math.round(Number(intent.amount_cop) || 0));
+          if (courierId && creditAmount > 0) {
+            // Doble idempotencia: índice UNIQUE en reference sobre courier_wallet_ledger
+            const ledgerInsert = db
+              .prepare(
+                `INSERT OR IGNORE INTO courier_wallet_ledger (
+                   courier_id, reference, type, amount_cop, wompi_transaction_id, created_at
+                 ) VALUES (?, ?, 'recarga_wompi', ?, ?, ?)`,
+              )
+              .run(courierId, reference, creditAmount, txId || null, nowIso);
+
+            if (ledgerInsert.changes === 1) {
+              db.prepare(
+                `INSERT INTO courier_wallets (courier_id, balance_cop, updated_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(courier_id) DO UPDATE SET
+                   balance_cop = courier_wallets.balance_cop + excluded.balance_cop,
+                   updated_at = excluded.updated_at`,
+              ).run(courierId, creditAmount, nowIso);
+            }
+          }
+        } else if (intent.flow_type === 'anticipo_cita') {
+          const updatedApt = db
+            .prepare(
+              `UPDATE appointments
+               SET payment_status = 'pagado',
+                   status = 'confirmada',
+                   wompi_transaction_id = ?,
+                   updated_at = ?
+               WHERE reference = ?`,
+            )
+            .run(txId || null, nowIso, reference);
+
+          if (updatedApt.changes === 0) {
+            const fallbackAptId =
+              typeof intentMeta.appointmentId === 'string' && intentMeta.appointmentId.trim()
+                ? intentMeta.appointmentId.trim()
+                : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+            db.prepare(
+              `INSERT OR IGNORE INTO appointments (
+                 id, reference, business_id, service_id, service_name, modality, zone_id,
+                 client_name, client_phone, appointment_date, start_time,
+                 service_price_cop, travel_extra_cop, total_cop, deposit_cop,
+                 payment_mode, payment_status, status, wompi_transaction_id, metadata_json, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pagado', 'confirmada', ?, ?, ?, ?)`,
+            ).run(
+              fallbackAptId,
+              reference,
+              intent.entity_id,
+              String(intentMeta.serviceId || ''),
+              String(intentMeta.serviceName || ''),
+              intentMeta.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local',
+              intentMeta.zoneId || null,
+              String(intentMeta.clientName || ''),
+              String(intentMeta.clientPhone || ''),
+              String(intentMeta.appointmentDate || ''),
+              String(intentMeta.startTime || ''),
+              Number(intentMeta.servicePriceCop || 0),
+              Number(intentMeta.travelExtraCop || 0),
+              Number(intentMeta.totalCop || intent.amount_cop || 0),
+              Number(intent.amount_cop || 0),
+              String(intentMeta.paymentMode || 'anticipo_wompi'),
+              txId || null,
+              intent.metadata_json || '{}',
+              nowIso,
+              nowIso,
+            );
+          }
+        }
+      });
+      applyIntentApproval();
+      res.json({
+        ok: true,
+        kind: 'payment_intent',
+        reference,
+        status: 'aprobado',
+        idempotentReplay: alreadyApplied,
+      });
+      return;
+    }
+
+    if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
+      const rejectIntentTx = db.transaction(() => {
+        db.prepare(
+          `UPDATE payment_intents
+           SET status = 'rechazado', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND status != 'aprobado'`,
+        ).run(txId || intent.wompi_transaction_id, intent.id);
+
+        if (intent.flow_type === 'anticipo_cita') {
+          db.prepare(
+            `UPDATE appointments
+             SET payment_status = 'rechazado', updated_at = ?
+             WHERE reference = ? AND payment_status != 'pagado'`,
+          ).run(new Date().toISOString(), reference);
+        }
+      });
+      rejectIntentTx();
+      res.json({ ok: true, kind: 'payment_intent', reference, status: 'rechazado' });
+      return;
+    }
+
+    res.json({ ok: true, kind: 'payment_intent', reference, status: intent.status });
   });
 
   // ==================== COCO AI (GEMINI + SQLITE CONTEXT) ====================

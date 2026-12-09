@@ -389,7 +389,7 @@ export function LiveOperationsMap({
 
   return (
     <div
-      className={`${heightClassName} w-full rounded-xl overflow-hidden border border-slate-200 relative z-0 bg-slate-100`}
+      className={`${heightClassName} w-full rounded-xl overflow-hidden border border-slate-200 relative isolate z-[1] bg-slate-100`}
       aria-label={ariaLabel}
     >
       <MapContainer

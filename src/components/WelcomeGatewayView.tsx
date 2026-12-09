@@ -42,7 +42,7 @@ export function WelcomeGatewayView({
       {/* Cabecera limpia de la Compuerta */}
       <header className="bg-white border-b border-slate-200/90">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <AtenntoLogo className="h-8 sm:h-9 w-auto" />
+          <AtenntoLogo className="h-12 sm:h-14 w-auto" />
           <p className="text-xs sm:text-sm font-medium text-slate-500 text-right">
             Cisneros · Nordeste Antioqueño
           </p>

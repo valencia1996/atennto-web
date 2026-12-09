@@ -442,7 +442,9 @@ export function CatalogTabPanel({
   const [enLocal, setEnLocal] = useState(true);
   const [aDomicilio, setADomicilio] = useState(true);
   const [homeServiceExtraCop, setHomeServiceExtraCop] = useState('0');
-  const [fotos, setFotos] = useState<string[]>([business.foto]);
+  const [fotos, setFotos] = useState<string[]>(
+    business.foto ? [business.foto] : [],
+  );
   const [error, setError] = useState<string | null>(null);
 
   const canDirectSell = business.plan === 'socio' || business.plan === 'padrino';
@@ -520,7 +522,7 @@ export function CatalogTabPanel({
     setEscala('');
     setDurationMinutes('45');
     setHomeServiceExtraCop('0');
-    setFotos([business.foto]);
+    setFotos(business.foto ? [business.foto] : []);
   };
 
   const handleDeleteItem = (id: string) => {
@@ -931,7 +933,7 @@ export function SalesTabPanel({
     const aPrio = a.priority === 'Alta' ? 0 : 1;
     const bPrio = b.priority === 'Alta' ? 0 : 1;
     if (aPrio !== bPrio) return aPrio - bPrio;
-    return b.createdAtTs - a.createdAtTs;
+    return (b.createdAtTs ?? 0) - (a.createdAtTs ?? 0);
   });
 
   const handleSaveAd = (e: FormEvent) => {

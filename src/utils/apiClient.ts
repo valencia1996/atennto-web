@@ -1,4 +1,5 @@
 import type { BusinessRecord } from '../data/directory';
+import type { SiteMediaSettings } from './siteSettings';
 
 export interface ServerUser {
   id: string;
@@ -149,7 +150,10 @@ export async function apiRegisterUser(payload: {
   email?: string;
   phone?: string;
   password: string;
-  merchant_id?: string | null;
+  accepted?: boolean;
+  legalConsentAccepted?: boolean;
+  consent_type?: 'buyer_lead' | 'merchant_kyb' | 'courier_kyb_biometric_gps';
+  policy_version?: string;
 }): Promise<{ ok: boolean; token?: string; user?: ServerUser; error?: string }> {
   const res = await apiRequest<{
     ok: boolean;
@@ -242,12 +246,21 @@ export async function apiFetchMerchants(): Promise<{
 
 export async function apiCreateMerchant(
   merchant: BusinessRecord,
+  options?: { accepted?: boolean; policyVersion?: string },
 ): Promise<{ ok: boolean; merchant?: BusinessRecord; error?: string }> {
+  const bodyPayload =
+    options?.accepted !== undefined
+      ? {
+          merchant,
+          accepted: options.accepted,
+          policy_version: options.policyVersion || '2026-01',
+        }
+      : merchant;
   const res = await apiRequest<{ ok: boolean; merchant: BusinessRecord }>(
     '/api/merchants',
     {
       method: 'POST',
-      body: JSON.stringify(merchant),
+      body: JSON.stringify(bodyPayload),
     },
   );
   return {
@@ -483,7 +496,12 @@ export async function apiFetchOrders(): Promise<{
 export async function apiConfirmOrderDelivery(
   reference: string,
   payload: { otp_pin: string; cash_collected?: number },
-): Promise<{ ok: boolean; order?: ServerOrderRecord; error?: string }> {
+): Promise<{
+  ok: boolean;
+  order?: ServerOrderRecord;
+  error?: string;
+  networkError?: boolean;
+}> {
   const res = await apiRequest<{
     ok: boolean;
     order?: ServerOrderRecord;
@@ -496,6 +514,7 @@ export async function apiConfirmOrderDelivery(
     ok: Boolean(res.ok && res.data?.ok),
     order: res.data?.order,
     error: res.error || res.data?.error,
+    networkError: res.status === 0,
   };
 }
 
@@ -522,3 +541,299 @@ export async function apiGetWompiSignature(reference: string): Promise<{
   };
 }
 
+export async function apiCreatePaymentIntent(payload: {
+  flowType:
+    | 'membresia_comercio'
+    | 'auditoria_whatsapp'
+    | 'recarga_mandadero'
+    | 'anticipo_cita';
+  entityId: string;
+  offerId?: 'plan_parcero' | 'plan_socio' | 'auditoria_whatsapp';
+  amountCop?: number;
+  serviceId?: string;
+  paymentMode?: 'anticipo_wompi' | 'pago_total_wompi' | string;
+  modality?: 'en_local' | 'a_domicilio';
+  zoneId?: string;
+  appointmentId?: string;
+  clientName?: string;
+  clientPhone?: string;
+  date?: string;
+  startTime?: string;
+}): Promise<{
+  ok: boolean;
+  reference?: string;
+  amountCop?: number;
+  amountInCents?: number;
+  integrity?: string | null;
+  concept?: string;
+  appointmentId?: string;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    reference?: string;
+    amountCop?: number;
+    amountInCents?: number;
+    integrity?: string | null;
+    concept?: string;
+    concepto?: string;
+    appointmentId?: string;
+    error?: string;
+  }>('/api/wompi/payment-intents', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok && res.data?.reference),
+    reference: res.data?.reference,
+    amountCop: res.data?.amountCop,
+    amountInCents: res.data?.amountInCents,
+    integrity: res.data?.integrity ?? null,
+    concept: res.data?.concept || res.data?.concepto,
+    appointmentId: res.data?.appointmentId,
+    error: res.error || res.data?.error,
+  };
+}
+
+export interface MaskedCourierPayoutAccount {
+  bank: string;
+  accountType?: string;
+  accountNumber: string;
+  holderName: string;
+  documentId: string;
+  llaveBreB?: string;
+}
+
+export async function apiSaveCourierPayoutAccount(payload: {
+  bank: string;
+  accountType?: string;
+  accountNumber: string;
+  holderName: string;
+  documentId?: string;
+  llaveBreB?: string;
+}): Promise<{
+  ok: boolean;
+  payoutAccount?: MaskedCourierPayoutAccount | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    payoutAccount?: MaskedCourierPayoutAccount | null;
+    error?: string;
+  }>('/api/couriers/payout-account', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    payoutAccount: res.data?.payoutAccount ?? null,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiGetCourierPayoutAccount(): Promise<{
+  ok: boolean;
+  payoutAccount?: MaskedCourierPayoutAccount | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    payoutAccount?: MaskedCourierPayoutAccount | null;
+    error?: string;
+  }>('/api/couriers/payout-account');
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    payoutAccount: res.data?.payoutAccount ?? null,
+    error: res.error || res.data?.error,
+  };
+}
+
+// ==================== SITE MEDIA & BANNERS CMS ====================
+
+export async function apiFetchSiteSettings(): Promise<{
+  ok: boolean;
+  settings: Partial<SiteMediaSettings> | null;
+  updatedAt?: string | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    settings?: Partial<SiteMediaSettings> | null;
+    updatedAt?: string | null;
+    error?: string;
+  }>('/api/site-settings');
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    settings: res.data?.settings ?? null,
+    updatedAt: res.data?.updatedAt ?? null,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiSaveSiteSettings(
+  settings: SiteMediaSettings,
+): Promise<{
+  ok: boolean;
+  settings?: SiteMediaSettings;
+  updatedAt?: string;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    settings?: SiteMediaSettings;
+    updatedAt?: string;
+    error?: string;
+  }>('/api/admin/site-settings', {
+    method: 'PUT',
+    body: JSON.stringify({ settings }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    settings: res.data?.settings,
+    updatedAt: res.data?.updatedAt,
+    error: res.error || res.data?.error,
+  };
+}
+
+// ==================== CUMPLIMIENTO LEGAL (LEY 1581 & PQRS) ====================
+
+export async function apiRecordLegalConsent(payload: {
+  user_id?: string;
+  role: 'buyer' | 'owner' | 'courier' | 'superadmin' | 'guest';
+  consent_type: string;
+  policy_version?: string;
+  accepted: boolean;
+}): Promise<{
+  ok: boolean;
+  consent?: {
+    id: string;
+    user_id: string;
+    role: string;
+    consent_type: string;
+    policy_version: string;
+    accepted_at: string;
+  };
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    consent?: {
+      id: string;
+      user_id: string;
+      role: string;
+      consent_type: string;
+      policy_version: string;
+      accepted_at: string;
+    };
+    error?: string;
+  }>('/api/legal-consents', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...payload,
+      policy_version: payload.policy_version || '2026-04-v1',
+    }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    consent: res.data?.consent,
+    error: res.error || res.data?.error,
+  };
+}
+
+export interface PqrsTicketResponse {
+  id: number | string;
+  radicado: string;
+  full_name: string;
+  email: string;
+  phone: string;
+  document_id: string;
+  type: 'Petición' | 'Queja' | 'Reclamo' | 'Sugerencia';
+  subject: string;
+  description: string;
+  status: string;
+  due_date_utc: string;
+  created_at_utc: string;
+}
+
+export async function apiSubmitPqrs(payload: {
+  full_name: string;
+  email: string;
+  phone: string;
+  document_id: string;
+  type: 'Petición' | 'Queja' | 'Reclamo' | 'Sugerencia';
+  subject: string;
+  description: string;
+}): Promise<{
+  ok: boolean;
+  radicado?: string;
+  ticket?: PqrsTicketResponse;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    radicado?: string;
+    ticket?: PqrsTicketResponse;
+    error?: string;
+  }>('/api/pqrs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok && res.data?.radicado),
+    radicado: res.data?.radicado,
+    ticket: res.data?.ticket,
+    error: res.error || res.data?.error,
+  };
+}
+
+/**
+ * Crea una cuenta de mandadero en el backend desde la Torre de Control
+ * sin sobrescribir la cookie HttpOnly ni el token JWT del Super Administrador.
+ */
+export async function apiAdminRegisterCourier(payload: {
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+}): Promise<{ ok: boolean; user?: ServerUser; error?: string }> {
+  try {
+    const response = await fetch('/api/auth/register', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'courier',
+        name: payload.name,
+        email: payload.email,
+        phone: payload.phone,
+        password: payload.password,
+        accepted: true,
+        legalConsentAccepted: true,
+        consent_type: 'courier_kyb_biometric_gps',
+        policy_version: '2026-04-v1',
+      }),
+    });
+    const data = (await response.json().catch(() => null)) as {
+      ok?: boolean;
+      user?: ServerUser;
+      error?: string;
+    } | null;
+    if (!response.ok || !data?.ok || !data?.user) {
+      return {
+        ok: false,
+        error:
+          data?.error ||
+          'No fue posible crear la cuenta del mandadero en el servidor.',
+      };
+    }
+    return { ok: true, user: data.user };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error de red al crear la cuenta del mandadero.',
+    };
+  }
+}

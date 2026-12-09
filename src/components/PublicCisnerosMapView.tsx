@@ -17,6 +17,7 @@ import {
 import {
   SECTOR_DEFAULT_PHOTO,
   estimateRoadDistanceKm,
+  isBusinessPubliclyActive,
   type BusinessPlan,
   type BusinessRating,
   type BusinessRecord,
@@ -431,7 +432,7 @@ export function PublicCisnerosMapView({
   const activeBusinessesWithCoords = useMemo(
     () =>
       businesses
-        .filter((b) => (b.publicStatus ?? 'activo') === 'activo')
+        .filter((b) => isBusinessPubliclyActive(b))
         .map((biz, idx) => ({
           biz,
           coords: resolveDispersedBusinessCoords(biz, idx),
@@ -835,37 +836,43 @@ export function PublicCisnerosMapView({
 
           {/* Filtros de categoría + leyenda de planes */}
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-            <div
-              role="tablist"
-              aria-label="Filtrar comercios por categoría"
-              className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-            >
-              {PUBLIC_MAP_CATEGORIES.map((cat) => {
-                const active = selectedCategory === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSelectedCategory(cat.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-[#6B1724] text-white border-[#6B1724]'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span>{cat.label}</span>
-                    <span
-                      className={`font-mono text-[11px] tabular-nums ${
-                        active ? 'text-rose-100' : 'text-slate-400'
+            <div className="relative min-w-0">
+              <div
+                role="tablist"
+                aria-label="Filtrar comercios por categoría"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pr-8 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {PUBLIC_MAP_CATEGORIES.map((cat) => {
+                  const active = selectedCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setSelectedCategory(cat.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                        active
+                          ? 'bg-[#6B1724] text-white border-[#6B1724]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      {categoryCounts[cat.id]}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span>{cat.label}</span>
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          active ? 'text-rose-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {categoryCounts[cat.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white via-white/85 to-transparent lg:hidden"
+              />
             </div>
 
             {/* Leyenda visual por plan */}
@@ -891,18 +898,18 @@ export function PublicCisnerosMapView({
         </div>
       </div>
 
-      {/* Contenedor del mapa con altura explícita visible (sin colapso a 0px) */}
+      {/* Contenedor del mapa aislado con stacking context propio (z-[1]) para no solapar header ni drawer */}
       <div className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 sm:pt-4">
-        <div className="relative w-full sm:rounded-2xl overflow-hidden border-y sm:border border-slate-200 bg-slate-200 shadow-sm">
+        <div className="relative isolate z-[1] w-full sm:rounded-2xl overflow-hidden border-y sm:border border-slate-200 bg-slate-200 shadow-sm">
           <div
             id="mapa-cisneros"
             ref={mapContainerRef}
-            className="w-full h-[70vh] min-h-[500px] z-0"
+            className="w-full h-[68dvh] sm:h-[70dvh] min-h-[440px] sm:min-h-[500px] z-0"
             aria-label="Mapa interactivo de Cisneros, Antioquia"
           />
 
           {/* Controles flotantes arriba a la derecha: Calles/Satélite + Parque Principal */}
-          <div className="absolute top-3 right-3 z-[400] flex flex-col sm:flex-row items-end sm:items-center gap-2">
+          <div className="absolute top-3 right-3 z-10 flex flex-col sm:flex-row items-end sm:items-center gap-2">
             <div className="inline-flex rounded-lg border border-slate-300 bg-white/95 backdrop-blur-sm p-0.5 shadow-md">
               <button
                 type="button"
@@ -947,7 +954,7 @@ export function PublicCisnerosMapView({
           {gpsFeedback && (
             <div
               role="status"
-              className="absolute top-3 left-14 right-3 sm:right-auto sm:max-w-md z-[400] flex items-center justify-between gap-2 rounded-lg bg-white/95 border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#1D3557] shadow-lg"
+              className="absolute top-3 left-14 right-3 sm:right-auto sm:max-w-md z-10 flex items-center justify-between gap-2 rounded-lg bg-white/95 border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#1D3557] shadow-lg"
             >
               <span>{gpsFeedback}</span>
               <button
@@ -963,7 +970,7 @@ export function PublicCisnerosMapView({
 
           {/* Aviso si el filtro no encontró comercios */}
           {filteredBusinesses.length === 0 && (
-            <div className="absolute inset-x-4 top-20 sm:left-1/2 sm:-translate-x-1/2 sm:inset-x-auto sm:w-96 z-[400] rounded-xl bg-white/95 border border-slate-200 p-4 text-center shadow-lg space-y-2">
+            <div className="absolute inset-x-4 top-20 sm:left-1/2 sm:-translate-x-1/2 sm:inset-x-auto sm:w-96 z-10 rounded-xl bg-white/95 border border-slate-200 p-4 text-center shadow-lg space-y-2">
               <Store
                 className="w-6 h-6 text-slate-400 mx-auto"
                 aria-hidden="true"
@@ -984,8 +991,8 @@ export function PublicCisnerosMapView({
             </div>
           )}
 
-          {/* Botón flotante destacado: [ 📍 Dónde estoy yo ] + cercanos */}
-          <div className="absolute bottom-5 left-3 right-3 sm:left-4 sm:right-auto z-[400] flex flex-col gap-2 pointer-events-none">
+          {/* Botón flotante destacado: Dónde estoy yo + cercanos */}
+          <div className="absolute bottom-5 left-3 right-3 sm:left-4 sm:right-auto z-10 flex flex-col gap-2 pointer-events-none">
             <div className="flex items-center gap-2 pointer-events-auto">
               <button
                 type="button"

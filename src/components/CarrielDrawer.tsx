@@ -136,14 +136,10 @@ const VEREDAL_ZONES = CISNEROS_DELIVERY_ZONES.filter(
   (z) => z.kind === 'Veredal',
 );
 
-const CARRIEL_FAB_MINIMIZED_KEY = 'atennto_carriel_fab_minimized_v1';
-
 export function CarrielDrawer({
   carriel,
   businesses = [],
   isOpen,
-  hideFloatingButton = false,
-  bounceTick,
   activeServiceCouriersCount,
   currentBuyer,
   buyers,
@@ -160,23 +156,6 @@ export function CarrielDrawer({
   onConfirmCarrielCheckout,
   onLaunchWompiPayment,
 }: CarrielDrawerProps) {
-  const [isBouncing, setIsBouncing] = useState(false);
-  const [fabMinimized, setFabMinimized] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(CARRIEL_FAB_MINIMIZED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const handleMinimizeFab = () => {
-    setFabMinimized(true);
-    try {
-      window.localStorage.setItem(CARRIEL_FAB_MINIMIZED_KEY, '1');
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   // Acordeón por bolsillo
   const [expandedPockets, setExpandedPockets] = useState<
@@ -236,7 +215,7 @@ export function CarrielDrawer({
     if (!currentBuyer) return;
     setBuyerName((prev) => prev || currentBuyer.nombre);
     setBuyerWhatsapp((prev) => prev || currentBuyer.whatsapp);
-    setBuyerAddress((prev) => prev || currentBuyer.direccion);
+    setBuyerAddress((prev) => prev || currentBuyer.direccion || '');
   }, [currentBuyer]);
 
   // Geolocalización y pin interactivo de entrega
@@ -249,13 +228,6 @@ export function CarrielDrawer({
   const [hasCustomPin, setHasCustomPin] = useState(false);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsNotice, setGpsNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (bounceTick === 0) return;
-    setIsBouncing(true);
-    const timer = window.setTimeout(() => setIsBouncing(false), 560);
-    return () => window.clearTimeout(timer);
-  }, [bounceTick]);
 
   // Cierre limpio con tecla Escape y restauración garantizada de scroll del body
   useEffect(() => {
@@ -795,62 +767,10 @@ export function CarrielDrawer({
 
   return (
     <>
-      {/* Botón flotante del Carriel Montañero (oculto si hay modal/menú abierto o minimizado) */}
-      {!isOpen && !hideFloatingButton && !fabMinimized && (
-        <div
-          className={`fixed bottom-4 left-3 sm:bottom-6 sm:left-6 z-20 inline-flex items-center rounded-full bg-white text-[#1D3557] shadow-xl border-2 border-[#6B1724] transition-transform duration-150 ${
-            isBouncing ? 'animate-carriel-bounce' : ''
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => onOpenChange(true)}
-            aria-label={`Abrir Carriel (${summary.totalCount} artículos en ${carriel.bolsillos.length} bolsillos)`}
-            className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 sm:pl-3.5 sm:pr-2.5 sm:py-2 rounded-l-full hover:bg-[#FAF6F0] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724]"
-          >
-            <span className="relative inline-flex items-center justify-center shrink-0">
-              <CarrielIcon
-                className="w-10 h-9 sm:w-12 sm:h-11"
-                variant="color"
-              />
-              <span
-                aria-hidden="true"
-                className={`absolute -top-1 -right-1.5 min-w-[20px] h-[19px] px-1 rounded-[5px] border-[1.5px] border-[#2C1810] text-[10px] font-mono font-extrabold tabular-nums flex items-center justify-center shadow-sm ${
-                  summary.totalCount > 0
-                    ? 'bg-[#D7382E] text-white'
-                    : 'bg-[#1B4332] text-white'
-                }`}
-              >
-                {summary.totalCount > 0 ? `+${summary.totalCount}` : '0'}
-              </span>
-            </span>
-            <span className="text-left leading-tight">
-              <span className="block font-display text-xs sm:text-sm font-bold text-[#6B1724] whitespace-nowrap">
-                {summary.totalCount > 0 ? 'Abrir Carriel' : 'Tu Carriel'}
-              </span>
-              <span className="hidden sm:block text-[11px] font-mono font-semibold text-[#1B4332] tabular-nums whitespace-nowrap">
-                {summary.totalCount > 0
-                  ? `${formatCop(summary.productsSubtotal)} · ${summary.activePockets.length} bols.`
-                  : `${carriel.bolsillos.length} bolsillos listos`}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={handleMinimizeFab}
-            aria-label="Ocultar botón flotante de Tu Carriel"
-            title="Ocultar botón flotante (puedes abrir Tu Carriel desde el Menú)"
-            className="inline-flex items-center justify-center w-7 h-7 mr-1.5 rounded-full text-slate-500 hover:bg-rose-50 hover:text-[#6B1724] transition-colors shrink-0"
-          >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       {/* Vista de Página Completa del Carriel Montañero (w-full min-h-[100dvh]) */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 w-full min-h-[100dvh] h-[100dvh] bg-[#FAF6F0] flex flex-col overflow-hidden"
+          className="fixed inset-0 z-[60] w-full min-h-[100dvh] h-[100dvh] bg-[#FAF6F0] flex flex-col overflow-hidden"
           role="dialog"
           aria-modal="true"
           aria-labelledby="carriel-drawer-title"
@@ -1296,46 +1216,49 @@ export function CarrielDrawer({
                                         <div className="flex items-center gap-1 shrink-0">
                                           <button
                                             type="button"
-                                            onClick={() =>
-                                              onUpdateItemQuantity(
-                                                bolsillo.id,
-                                                item.id,
-                                                -1,
-                                              )
-                                            }
-                                            aria-label={`Quitar uno de ${item.nombre}`}
-                                            className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-slate-100 inline-flex items-center justify-center text-[#1D3557]"
-                                          >
-                                            <Minus
-                                              className="w-3.5 h-3.5"
-                                              aria-hidden="true"
-                                            />
-                                          </button>
-                                          <span className="w-6 text-center text-xs font-mono font-bold tabular-nums">
-                                            {item.cantidad}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              onUpdateItemQuantity(
-                                                bolsillo.id,
-                                                item.id,
-                                                1,
-                                              )
-                                            }
-                                            aria-label={`Agregar uno de ${item.nombre}`}
-                                            className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-slate-100 inline-flex items-center justify-center text-[#1D3557]"
-                                          >
-                                            <Plus
-                                              className="w-3.5 h-3.5"
-                                              aria-hidden="true"
-                                            />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              onRemoveItem(bolsillo.id, item.id)
-                                            }
+                                              onClick={() =>
+                                                onUpdateItemQuantity(
+                                                  bolsillo.id,
+                                                  item.id ?? item.productoId,
+                                                  -1,
+                                                )
+                                              }
+                                              aria-label={`Quitar uno de ${item.nombre}`}
+                                              className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-slate-100 inline-flex items-center justify-center text-[#1D3557]"
+                                            >
+                                              <Minus
+                                                className="w-3.5 h-3.5"
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                            <span className="w-6 text-center text-xs font-mono font-bold tabular-nums">
+                                              {item.cantidad}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateItemQuantity(
+                                                  bolsillo.id,
+                                                  item.id ?? item.productoId,
+                                                  1,
+                                                )
+                                              }
+                                              aria-label={`Agregar uno de ${item.nombre}`}
+                                              className="w-8 h-8 rounded-lg border border-slate-200 hover:bg-slate-100 inline-flex items-center justify-center text-[#1D3557]"
+                                            >
+                                              <Plus
+                                                className="w-3.5 h-3.5"
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onRemoveItem(
+                                                  bolsillo.id,
+                                                  item.id ?? item.productoId,
+                                                )
+                                              }
                                             aria-label={`Eliminar ${item.nombre}`}
                                             className="w-8 h-8 rounded-lg text-slate-400 hover:text-[#6B1724] hover:bg-rose-50 inline-flex items-center justify-center"
                                           >
@@ -1374,7 +1297,7 @@ export function CarrielDrawer({
                                                   onClick={() => {
                                                     onMoveItem(
                                                       bolsillo.id,
-                                                      item.id,
+                                                      item.id ?? item.productoId,
                                                       target.id,
                                                     );
                                                     setMovingItemKey(null);
