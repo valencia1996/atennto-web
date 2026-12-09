@@ -134,6 +134,7 @@ import { ExcelDatabaseModal } from './ExcelDatabaseModal';
 import { PushNotificationsControlPanel } from './PushNotificationsControlPanel';
 import { SiteMediaAdminTab } from './SiteMediaAdminTab';
 import { HomeGalleryAdminTab } from './HomeGalleryAdminTab';
+import { ComplianceReadOnlyTab } from './ComplianceReadOnlyTab';
 import {
   DEFAULT_SITE_MEDIA_SETTINGS,
   type SiteMediaSettings,
@@ -187,7 +188,8 @@ type SuperadminTab =
   | 'banners_multimedia'
   | 'etiquetas'
   | 'notificaciones_push'
-  | 'seguridad_torre';
+  | 'seguridad_torre'
+  | 'cumplimiento_legal';
 
 interface SuperadminDashboardProps {
   adminName: string;
@@ -231,7 +233,7 @@ interface SuperadminDashboardProps {
     businessId: string,
     newOwner: OwnerRecord,
   ) => void;
-  onAdminGenerateLaunchOwners?: (businessIds?: string[]) => number;
+  onAdminGenerateLaunchOwners?: (businessIds?: string[]) => Promise<number> | number;
   onAdminUpdateCourierCredentials?: (
     courierId: string,
     patch: { email: string; telefono: string; password: string },
@@ -284,7 +286,11 @@ interface SuperadminDashboardProps {
   onPreviewBusiness: (businessId: string) => void;
   onResetOperationalHistory?: () => void;
   onExportMasterBackup?: () => void | Promise<void>;
-  onImportMasterBackup?: (rawJson: string) => { ok: boolean; message: string };
+  onImportMasterBackup?: (
+    rawJson: string,
+  ) =>
+    | Promise<{ ok: boolean; message: string }>
+    | { ok: boolean; message: string };
   onMigrateLocalMerchantsToServer?: () => Promise<{
     ok: boolean;
     message: string;
@@ -292,11 +298,14 @@ interface SuperadminDashboardProps {
   onImportBusinessesFromExcel?: (payload: {
     nextBusinesses: BusinessRecord[];
     mode: ExcelImportMode;
+    confirmReplace?: boolean;
     fileName: string;
     nuevos: number;
     actualizados: number;
     sinCambios: number;
-  }) => { ok: boolean; message: string };
+  }) =>
+    | Promise<{ ok: boolean; message: string }>
+    | { ok: boolean; message: string };
   wompiConfig?: WompiGatewayConfig;
   wompiTransactions?: WompiTransactionRecord[];
   onSaveWompiConfig?: (next: WompiGatewayConfig) => void;
@@ -2053,6 +2062,11 @@ export function SuperadminDashboard({
           {
             id: 'auditoria',
             label: `Logs y Respaldos (${auditLogs.length})`,
+            module: 'sistema_equipo_auditoria',
+          },
+          {
+            id: 'cumplimiento_legal',
+            label: 'PQRS y Habeas Data (SQLite)',
             module: 'sistema_equipo_auditoria',
           },
         ],
@@ -4665,10 +4679,15 @@ export function SuperadminDashboard({
                     <button
                       type="button"
                       onClick={() => {
-                        const created = onAdminGenerateLaunchOwners();
-                        setOwnerLimit((prev) => Math.max(prev, 50));
-                        notify(
-                          `Se generaron ${created} accesos individuales con contraseña única para los comercios precargados listos para entregar en lanzamiento.`,
+                        void Promise.resolve(onAdminGenerateLaunchOwners()).then(
+                          (created) => {
+                            if (created > 0) {
+                              setOwnerLimit((prev) => Math.max(prev, 50));
+                              notify(
+                                `Se generaron y sincronizaron en SQLite ${created} accesos individuales con contraseña única para los comercios precargados listos para entregar en lanzamiento.`,
+                              );
+                            }
+                          },
                         );
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold min-h-[38px]"
@@ -5842,8 +5861,11 @@ export function SuperadminDashboard({
                             typeof reader.result === 'string'
                               ? reader.result
                               : '';
-                          const res = onImportMasterBackup(rawText);
-                          notify(res.message);
+                          void Promise.resolve(onImportMasterBackup(rawText)).then(
+                            (res) => {
+                              notify(res.message);
+                            },
+                          );
                         };
                         reader.onerror = () => {
                           notify('No fue posible leer el archivo JSON seleccionado.');
@@ -6124,6 +6146,9 @@ export function SuperadminDashboard({
               onNotify={notify}
             />
           )}
+
+        {/* MÓDULO SISTEMA -> CUMPLIMIENTO LEGAL (SOLO LECTURA SQLITE: PQRS Y HABEAS DATA) */}
+        {activeTab === 'cumplimiento_legal' && <ComplianceReadOnlyTab />}
         </div>
       </div>
 

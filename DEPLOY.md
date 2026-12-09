@@ -24,12 +24,20 @@ cp .env.example .env
 nano .env
 ```
 
-Completa en `.env`:
+Completa en `.env` las **variables obligatorias de producción**:
+- `NODE_ENV=production`
 - `PORT=3001`
-- `GEMINI_API_KEY=` tu clave real de Google Gemini para activar COCO
-- `JWT_SECRET=` genera uno seguro con `openssl rand -hex 32`
-- `ADMIN_SEED_EMAIL=` y `ADMIN_SEED_PASSWORD=` (opcional; si se dejan vacíos, podrás crear el Super Administrador único desde `/admin` en el primer arranque)
 - `APP_URL=https://atennto.co`
+- `JWT_SECRET=` secreto aleatorio de mínimo 32 caracteres (`openssl rand -hex 32`)
+- `DATA_ENCRYPTION_KEY=` clave simétrica AES-256-GCM **obligatoria** de **>= 32 caracteres** (`openssl rand -hex 32`) para cifrar en reposo cuentas bancarias y cédulas en SQLite (sin fallback hacia `JWT_SECRET`). Opcional para rotación sin pérdida de datos: `DATA_ENCRYPTION_KEY_ID=k1` y `DATA_ENCRYPTION_KEY_PREV=`
+- **Llaves oficiales de Wompi Colombia**:
+  - `VITE_WOMPI_PUBLIC_KEY=` llave pública de producción (`pub_prod_...`)
+  - `WOMPI_INTEGRITY_SECRET=` secreto de integridad de Wompi (obligatorio en producción para firmar `POST /api/orders` y `/api/wompi/payment-intents`)
+  - `WOMPI_EVENTS_SECRET=` secreto de eventos de Wompi (obligatorio para verificar el checksum SHA-256 en `POST /api/wompi/webhook`)
+- **Semilla de Super Administrador (`ADMIN_SEED_*`)**:
+  - `ADMIN_SEED_EMAIL=` correo oficial de la Torre de Control
+  - `ADMIN_SEED_PASSWORD=` contraseña robusta (>= 10 caracteres); opcional si prefieres inicializar el Super Administrador desde `/admin` en el primer arranque
+- `GEMINI_API_KEY=` tu clave real de Google Gemini para activar COCO
 
 Luego instala dependencias, compila el frontend e inicia con PM2:
 
@@ -62,17 +70,37 @@ pm2 restart atennto
 pm2 logs atennto --lines 30
 ```
 
-> **Nota sobre tus datos:** La base de datos vive en `./data/atennto.db` (excluida de `.gitignore`). Hacer `git pull` o `npm run build` **no borra** tus comercios ni tus usuarios.
+> **Nota sobre tus datos y cierre limpio WAL:** La base de datos vive en `./data/atennto.db` (excluida de `.gitignore`). Hacer `git pull` o `npm run build` **no borra** tus comercios ni tus usuarios. Al recibir `SIGTERM` o `SIGINT` (como en `pm2 restart`), el servidor ejecuta automáticamente `PRAGMA wal_checkpoint(TRUNCATE)` y cierra SQLite limpiamente sin dejar transacciones pendientes en `-wal`.
 
 ---
 
-## 4. Rescate inicial de comercios locales (localStorage -> SQLite)
+## 4. Respaldos automáticos en caliente de SQLite (Cron sin bloqueo)
+
+Crea el directorio de respaldos e instala `sqlite3` si aún no está presente (`sudo apt install -y sqlite3`):
+
+```bash
+sudo mkdir -p /var/backups/atennto
+```
+
+Configura un cron diario (`crontab -e`) usando `.backup` en caliente (compatible con modo WAL, **sin detener PM2 ni bloquear la app**):
+
+```cron
+0 3 * * * sqlite3 /var/www/atennto/data/atennto.db ".backup '/var/backups/atennto/atennto_$(date +\%F_\%H\%M).db'"
+```
+
+Opcionalmente, agrega una segunda línea para retener únicamente los últimos 14 días de copias:
+
+```cron
+30 3 * * * find /var/backups/atennto -name "atennto_*.db" -mtime +14 -delete
+```
+
+### Rescate inicial de comercios locales (localStorage -> SQLite)
 
 Si ya habías cargado comercios en el navegador antes de activar el servidor:
 1. Inicia sesión como Super Administrador en la **Torre de Control** (`/admin`).
 2. Pulsa **"Migrar datos locales a Servidor"** en la cabecera de la Torre de Control.
 3. Todos los comercios guardados en ese navegador se enviarán en lote a `/api/merchants/import` y quedarán visibles de inmediato para todos los usuarios y dispositivos.
-4. Usa **"Exportar Respaldo JSON"** periódicamente para conservar copias externas.
+4. Usa **"Exportar Respaldo JSON"** periódicamente para conservar copias externas (los números bancarios y cédulas se exportan siempre enmascarados `****1234`, nunca como texto cifrado `enc:v1:...`).
 
 ---
 

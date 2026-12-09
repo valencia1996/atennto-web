@@ -25,11 +25,14 @@ interface ExcelDatabaseModalProps {
   onApplyExcelUpdate: (payload: {
     nextBusinesses: BusinessRecord[];
     mode: ExcelImportMode;
+    confirmReplace?: boolean;
     fileName: string;
     nuevos: number;
     actualizados: number;
     sinCambios: number;
-  }) => { ok: boolean; message: string };
+  }) =>
+    | Promise<{ ok: boolean; message: string }>
+    | { ok: boolean; message: string };
   onNotify: (msg: string) => void;
 }
 
@@ -136,7 +139,7 @@ export function ExcelDatabaseModal({
     }
   };
 
-  const handleConfirmApply = () => {
+  const handleConfirmApply = async () => {
     if (!preview || !preview.ok) return;
     if (importMode === 'reemplazar' && !confirmReplace) {
       setError(
@@ -145,25 +148,32 @@ export function ExcelDatabaseModal({
       return;
     }
 
-    const nextBusinesses = buildNextBusinessesFromExcel(
-      businesses,
-      preview,
-      importMode,
-    );
-    const res = onApplyExcelUpdate({
-      nextBusinesses,
-      mode: importMode,
-      fileName: preview.fileName,
-      nuevos: preview.summary.nuevos,
-      actualizados: preview.summary.actualizados,
-      sinCambios: preview.summary.sinCambios,
-    });
+    setParsing(true);
+    setError(null);
+    try {
+      const nextBusinesses = buildNextBusinessesFromExcel(
+        businesses,
+        preview,
+        importMode,
+      );
+      const res = await onApplyExcelUpdate({
+        nextBusinesses,
+        mode: importMode,
+        confirmReplace,
+        fileName: preview.fileName,
+        nuevos: preview.summary.nuevos,
+        actualizados: preview.summary.actualizados,
+        sinCambios: preview.summary.sinCambios,
+      });
 
-    if (res.ok) {
-      onNotify(res.message);
-      handleClose();
-    } else {
-      setError(res.message);
+      if (res.ok) {
+        onNotify(res.message);
+        handleClose();
+      } else {
+        setError(res.message);
+      }
+    } finally {
+      setParsing(false);
     }
   };
 

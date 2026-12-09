@@ -50,10 +50,46 @@ if (IS_PRODUCTION && RAW_DATA_ENCRYPTION_KEY.length < 32) {
   );
   process.exit(1);
 }
+const DATA_ENCRYPTION_KEY_ID =
+  typeof process.env.DATA_ENCRYPTION_KEY_ID === 'string' &&
+  process.env.DATA_ENCRYPTION_KEY_ID.trim()
+    ? process.env.DATA_ENCRYPTION_KEY_ID.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'k1'
+    : 'k1';
+
 const DATA_ENCRYPTION_KEY_BUF =
   RAW_DATA_ENCRYPTION_KEY.length >= 16
     ? crypto.createHash('sha256').update(RAW_DATA_ENCRYPTION_KEY).digest()
     : crypto.randomBytes(32);
+
+// Llaves anteriores opcionales para rotación segura sin perder descifrado (formato: "k0:secreto0,k1:secreto1" o DATA_ENCRYPTION_KEY_PREV)
+const DATA_ENCRYPTION_KEYRING = new Map();
+DATA_ENCRYPTION_KEYRING.set(DATA_ENCRYPTION_KEY_ID, DATA_ENCRYPTION_KEY_BUF);
+if (
+  typeof process.env.DATA_ENCRYPTION_KEY_PREV === 'string' &&
+  process.env.DATA_ENCRYPTION_KEY_PREV.trim().length >= 16
+) {
+  DATA_ENCRYPTION_KEYRING.set(
+    'prev',
+    crypto.createHash('sha256').update(process.env.DATA_ENCRYPTION_KEY_PREV.trim()).digest(),
+  );
+}
+if (
+  typeof process.env.DATA_ENCRYPTION_KEYS === 'string' &&
+  process.env.DATA_ENCRYPTION_KEYS.trim()
+) {
+  for (const entry of process.env.DATA_ENCRYPTION_KEYS.split(',')) {
+    const idx = entry.indexOf(':');
+    if (idx <= 0) continue;
+    const kid = entry.slice(0, idx).trim();
+    const secret = entry.slice(idx + 1).trim();
+    if (kid && secret.length >= 16 && !DATA_ENCRYPTION_KEYRING.has(kid)) {
+      DATA_ENCRYPTION_KEYRING.set(
+        kid,
+        crypto.createHash('sha256').update(secret).digest(),
+      );
+    }
+  }
+}
 
 const ENC_PII_PREFIX = 'enc:v1:';
 const MASKED_PII_RE = /^\*{4}.{0,4}$/;
@@ -75,7 +111,21 @@ function encryptPiiValue(plaintext) {
   const cipher = crypto.createCipheriv('aes-256-gcm', DATA_ENCRYPTION_KEY_BUF, iv);
   const encrypted = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  return `${ENC_PII_PREFIX}${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+  return `${ENC_PII_PREFIX}${DATA_ENCRYPTION_KEY_ID}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function tryDecryptWithKey(keyBuf, ivHex, tagHex, cipherHex) {
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    keyBuf,
+    Buffer.from(ivHex, 'hex'),
+  );
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(cipherHex, 'hex')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
 }
 
 function decryptPiiValue(stored) {
@@ -86,19 +136,34 @@ function decryptPiiValue(stored) {
   try {
     const payload = trimmed.slice(ENC_PII_PREFIX.length);
     const parts = payload.split(':');
-    if (parts.length !== 3) return '';
-    const [ivHex, tagHex, cipherHex] = parts;
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      DATA_ENCRYPTION_KEY_BUF,
-      Buffer.from(ivHex, 'hex'),
-    );
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(cipherHex, 'hex')),
-      decipher.final(),
-    ]);
-    return decrypted.toString('utf8');
+    let kid = null;
+    let ivHex = '';
+    let tagHex = '';
+    let cipherHex = '';
+    if (parts.length === 4) {
+      [kid, ivHex, tagHex, cipherHex] = parts;
+    } else if (parts.length === 3) {
+      [ivHex, tagHex, cipherHex] = parts;
+    } else {
+      return '';
+    }
+
+    const candidateKeys = [];
+    if (kid && DATA_ENCRYPTION_KEYRING.has(kid)) {
+      candidateKeys.push(DATA_ENCRYPTION_KEYRING.get(kid));
+    }
+    for (const kBuf of DATA_ENCRYPTION_KEYRING.values()) {
+      if (!candidateKeys.includes(kBuf)) candidateKeys.push(kBuf);
+    }
+
+    for (const keyBuf of candidateKeys) {
+      try {
+        return tryDecryptWithKey(keyBuf, ivHex, tagHex, cipherHex);
+      } catch {
+        // Probar siguiente llave del keyring
+      }
+    }
+    return '';
   } catch {
     return '';
   }
@@ -114,6 +179,23 @@ function maskSensitiveIdentifier(raw) {
   if (!compact) return '****';
   if (compact.length <= 4) return '****';
   return `****${compact.slice(-4)}`;
+}
+
+function scrubEncryptedValuesDeep(value) {
+  if (typeof value === 'string') {
+    return isEncryptedPii(value) ? maskSensitiveIdentifier(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubEncryptedValuesDeep(item));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubEncryptedValuesDeep(v);
+    }
+    return out;
+  }
+  return value;
 }
 
 function preserveOrEncryptField(incoming, existingEncrypted) {
@@ -425,6 +507,7 @@ function resolveCanonicalBookingHomeZone(zoneId) {
 
 const VALID_LEGAL_CONSENT_TYPES = new Set([
   'buyer_lead',
+  'buyer_booking_habeas',
   'merchant_kyb',
   'courier_kyb_biometric_gps',
 ]);
@@ -721,6 +804,17 @@ function initDatabase() {
   db.pragma('foreign_keys = ON');
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS merchants (
+      id TEXT PRIMARY KEY,
+      data_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'activo',
+      version INTEGER NOT NULL DEFAULT 1,
+      deleted_at TEXT DEFAULT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_merchants_status ON merchants(status);
+
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       role TEXT NOT NULL,
@@ -728,7 +822,7 @@ function initDatabase() {
       email TEXT,
       phone TEXT,
       password_hash TEXT NOT NULL,
-      merchant_id TEXT,
+      merchant_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
       status TEXT NOT NULL DEFAULT 'activo',
       created_at TEXT NOT NULL
     );
@@ -736,15 +830,6 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
     CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
     CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
-
-    CREATE TABLE IF NOT EXISTS merchants (
-      id TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'activo',
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_merchants_status ON merchants(status);
 
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY,
@@ -772,9 +857,9 @@ function initDatabase() {
       cash_collected REAL,
       otp_attempts INTEGER NOT NULL DEFAULT 0,
       idempotency_key TEXT UNIQUE,
-      business_id TEXT,
-      buyer_id TEXT,
-      courier_id TEXT,
+      business_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
+      buyer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      courier_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -788,7 +873,7 @@ function initDatabase() {
       reference TEXT UNIQUE NOT NULL,
       flow_type TEXT NOT NULL,
       entity_id TEXT NOT NULL,
-      user_id TEXT,
+      user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       offer_id TEXT,
       amount_cop INTEGER NOT NULL,
       currency TEXT NOT NULL DEFAULT 'COP',
@@ -803,7 +888,7 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_payment_intents_entity ON payment_intents(entity_id);
 
     CREATE TABLE IF NOT EXISTS courier_payout_accounts (
-      user_id TEXT PRIMARY KEY,
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       bank TEXT NOT NULL,
       account_type TEXT DEFAULT 'Billetera Digital',
       account_number_enc TEXT NOT NULL,
@@ -834,7 +919,7 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS appointments (
       id TEXT PRIMARY KEY,
       reference TEXT UNIQUE,
-      business_id TEXT NOT NULL,
+      business_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE RESTRICT,
       service_id TEXT NOT NULL,
       service_name TEXT DEFAULT '',
       modality TEXT NOT NULL DEFAULT 'en_local',
@@ -891,7 +976,91 @@ function initDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_pqrs_tickets_radicado ON pqrs_tickets(radicado);
     CREATE INDEX IF NOT EXISTS idx_pqrs_tickets_status ON pqrs_tickets(status);
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL DEFAULT 'system',
+      user_role TEXT NOT NULL DEFAULT 'system',
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      before_json TEXT,
+      after_json TEXT,
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at_utc);
+
+    CREATE TABLE IF NOT EXISTS couriers (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      data_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pendiente_aprobacion',
+      in_service INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_couriers_status ON couriers(status);
+    CREATE INDEX IF NOT EXISTS idx_couriers_user_id ON couriers(user_id);
+
+    CREATE TABLE IF NOT EXISTS order_merchant_splits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      order_reference TEXT NOT NULL,
+      business_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE RESTRICT,
+      merchant_name TEXT NOT NULL DEFAULT '',
+      items_json TEXT NOT NULL,
+      subtotal REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pendiente_despacho',
+      payment_status TEXT NOT NULL DEFAULT 'pendiente',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_order_splits_order ON order_merchant_splits(order_id);
+    CREATE INDEX IF NOT EXISTS idx_order_splits_business ON order_merchant_splits(business_id);
+    CREATE INDEX IF NOT EXISTS idx_order_splits_reference ON order_merchant_splits(order_reference);
+
+    CREATE TABLE IF NOT EXISTS wompi_processed_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      wompi_transaction_id TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE NOT NULL,
+      reference TEXT NOT NULL,
+      event_status TEXT NOT NULL,
+      flow_kind TEXT NOT NULL,
+      processed_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wompi_events_tx ON wompi_processed_events(wompi_transaction_id);
   `);
+
+  // Migración segura en caliente para bases SQLite preexistentes (version + deleted_at + route_stage + buyer_id)
+  const merchantCols = db.prepare('PRAGMA table_info(merchants)').all();
+  const merchantColNames = new Set(merchantCols.map((c) => c.name));
+  if (!merchantColNames.has('version')) {
+    db.exec('ALTER TABLE merchants ADD COLUMN version INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!merchantColNames.has('deleted_at')) {
+    db.exec('ALTER TABLE merchants ADD COLUMN deleted_at TEXT DEFAULT NULL;');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_merchants_deleted_at ON merchants(deleted_at);');
+
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all();
+  const orderColNames = new Set(orderCols.map((c) => c.name));
+  if (!orderColNames.has('route_stage')) {
+    db.exec('ALTER TABLE orders ADD COLUMN route_stage TEXT DEFAULT NULL;');
+  }
+  if (!orderColNames.has('courier_name')) {
+    db.exec('ALTER TABLE orders ADD COLUMN courier_name TEXT DEFAULT NULL;');
+  }
+
+  const appointmentCols = db.prepare('PRAGMA table_info(appointments)').all();
+  const appointmentColNames = new Set(appointmentCols.map((c) => c.name));
+  if (!appointmentColNames.has('buyer_id')) {
+    db.exec('ALTER TABLE appointments ADD COLUMN buyer_id TEXT DEFAULT NULL;');
+  }
 
   // Optional admin seed exclusively from server environment variables
   const seedEmail = normalizeEmail(process.env.ADMIN_SEED_EMAIL || '');
@@ -901,39 +1070,42 @@ function initDatabase() {
       : '';
 
   if (seedEmail && seedPassword.length >= 6) {
-    const existingAdmin = db
-      .prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1')
-      .get(seedEmail);
+    const seedAdminTx = db.transaction(() => {
+      const existingAdmin = db
+        .prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1')
+        .get(seedEmail);
 
-    const nowIso = new Date().toISOString();
-    const passwordHash = bcrypt.hashSync(seedPassword, 10);
+      const nowIso = new Date().toISOString();
+      const passwordHash = bcrypt.hashSync(seedPassword, 10);
 
-    if (!existingAdmin) {
+      if (!existingAdmin) {
+        db.prepare(
+          `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          'superadmin-atennto',
+          'superadmin',
+          'Director General ATENNTO',
+          seedEmail,
+          ATENNTO_WHATSAPP,
+          passwordHash,
+          null,
+          'activo',
+          nowIso,
+        );
+      } else {
+        db.prepare(
+          `UPDATE users SET role = 'superadmin', password_hash = ?, status = 'activo' WHERE id = ?`,
+        ).run(passwordHash, existingAdmin.id);
+      }
+
       db.prepare(
-        `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        'superadmin-atennto',
-        'superadmin',
-        'Director General ATENNTO',
-        seedEmail,
-        ATENNTO_WHATSAPP,
-        passwordHash,
-        null,
-        'activo',
-        nowIso,
-      );
-    } else {
-      db.prepare(
-        `UPDATE users SET role = 'superadmin', password_hash = ?, status = 'activo' WHERE id = ?`,
-      ).run(passwordHash, existingAdmin.id);
-    }
-
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at)
-       VALUES ('system_initialized', 'true', ?)
-       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`,
-    ).run(nowIso);
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('system_initialized', 'true', ?)
+         ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`,
+      ).run(nowIso);
+    });
+    seedAdminTx();
   }
 
   return db;
@@ -941,7 +1113,9 @@ function initDatabase() {
 
 function buildMerchantSummaryForCoco(db) {
   const rows = db
-    .prepare('SELECT id, data_json, status FROM merchants ORDER BY updated_at DESC LIMIT 180')
+    .prepare(
+      'SELECT id, data_json, status FROM merchants WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 180',
+    )
     .all();
 
   const parsed = [];
@@ -1039,10 +1213,17 @@ export function createAtenntoApp() {
   const app = express();
 
   app.set('trust proxy', 1);
-  // Global 100KB JSON limit; 15MB exclusively for bulk /api/merchants/import and controlled 4MB cap for site-settings
+  // Global 100KB JSON limit; 15MB exclusively for bulk /api/merchants/import and controlled caps for batch-update/site-settings
   app.use((req, res, next) => {
     if (req.path === '/api/merchants/import' && req.method === 'POST') {
       return express.json({ limit: '15mb' })(req, res, next);
+    }
+    if (
+      (req.path === '/api/merchants/batch-update' ||
+        req.path === '/api/admin/owners/generate-launch') &&
+      req.method === 'POST'
+    ) {
+      return express.json({ limit: '2mb' })(req, res, next);
     }
     if (req.path === '/api/admin/site-settings' && req.method === 'PUT') {
       return express.json({ limit: '4mb' })(req, res, next);
@@ -1183,6 +1364,165 @@ export function createAtenntoApp() {
     };
   }
 
+  function insertServerAuditLog(
+    req,
+    { action, entityType, entityId, beforeData = null, afterData = null },
+  ) {
+    const actor = req?.user || null;
+    const userId = String(actor?.id || 'system').slice(0, 120);
+    const userRole = String(actor?.role ? canonicalRole(actor.role) : 'system').slice(0, 40);
+    const safeAction = String(action || 'UNKNOWN_ACTION').slice(0, 100);
+    const safeEntityType = String(entityType || 'system').slice(0, 60);
+    const safeEntityId = String(entityId || 'unknown').slice(0, 140);
+    const ipAddress = req ? extractClientIp(req) : '';
+    const createdAtUtc = new Date().toISOString();
+
+    const serializeSafe = (val) => {
+      if (val === null || val === undefined) return null;
+      try {
+        const str = JSON.stringify(val);
+        return str.length > 16000 ? `${str.slice(0, 16000)}...` : str;
+      } catch {
+        return null;
+      }
+    };
+
+    db.prepare(
+      `INSERT INTO audit_logs (
+         user_id, user_role, action, entity_type, entity_id, before_json, after_json, ip_address, created_at_utc
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      userId,
+      userRole,
+      safeAction,
+      safeEntityType,
+      safeEntityId,
+      serializeSafe(beforeData),
+      serializeSafe(afterData),
+      ipAddress,
+      createdAtUtc,
+    );
+  }
+
+  function normalizeMerchantLookupKey(name, phone) {
+    const normName = String(name || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const normPhone = normalizePhone(phone || '').slice(-10);
+    if (!normName) return '';
+    return normPhone.length >= 7 ? `${normName}|${normPhone}` : normName;
+  }
+
+  function mergeMerchantPreservingCriticalMetadata(prevObj, incomingItem, cleanId, status) {
+    const prev = prevObj && typeof prevObj === 'object' ? prevObj : null;
+    const incoming = incomingItem && typeof incomingItem === 'object' ? { ...incomingItem } : {};
+    delete incoming.password;
+    delete incoming.passwordHash;
+    delete incoming.password_hash;
+    delete incoming.secret;
+    delete incoming.token;
+    delete incoming.privateKey;
+    delete incoming.version;
+    delete incoming.updatedAt;
+
+    const merged = {
+      ...(prev || {}),
+      ...incoming,
+      id: cleanId,
+      publicStatus: status,
+    };
+
+    if (prev) {
+      // Preservar estrictamente campos privados, catálogos, fotos y configuraciones críticas si el import los omite o los envía vacíos
+      const incomingHasReceiver =
+        incoming.receiverAccount &&
+        typeof incoming.receiverAccount === 'object' &&
+        Object.values(incoming.receiverAccount).some(
+          (v) => typeof v === 'string' && v.trim().length > 0,
+        );
+      if (prev.receiverAccount && !incomingHasReceiver) {
+        merged.receiverAccount = prev.receiverAccount;
+      }
+
+      const incomingHasBilling =
+        incoming.billingConfig &&
+        typeof incoming.billingConfig === 'object' &&
+        Object.keys(incoming.billingConfig).length > 0;
+      if (prev.billingConfig && !incomingHasBilling) {
+        merged.billingConfig = prev.billingConfig;
+      }
+
+      if (prev.kyb && typeof prev.kyb === 'object') {
+        if (!incoming.kyb || typeof incoming.kyb !== 'object') {
+          merged.kyb = prev.kyb;
+        } else {
+          merged.kyb = { ...prev.kyb, ...incoming.kyb };
+        }
+      }
+
+      if (
+        Array.isArray(prev.catalog) &&
+        prev.catalog.length > 0 &&
+        (!Array.isArray(incoming.catalog) || incoming.catalog.length === 0)
+      ) {
+        merged.catalog = prev.catalog;
+      }
+
+      if (
+        Array.isArray(prev.fotos) &&
+        prev.fotos.length > 0 &&
+        (!Array.isArray(incoming.fotos) || incoming.fotos.length === 0)
+      ) {
+        merged.fotos = prev.fotos;
+      }
+
+      if (
+        typeof prev.foto === 'string' &&
+        prev.foto.trim() &&
+        (typeof incoming.foto !== 'string' || !incoming.foto.trim())
+      ) {
+        merged.foto = prev.foto;
+      }
+
+      if (
+        typeof prev.logo === 'string' &&
+        prev.logo.trim() &&
+        (typeof incoming.logo !== 'string' || !incoming.logo.trim())
+      ) {
+        merged.logo = prev.logo;
+      }
+
+      if (prev.bookingConfig && !incoming.bookingConfig) {
+        merged.bookingConfig = prev.bookingConfig;
+      }
+
+      if (prev.whatsappAuditContracted && !incoming.whatsappAuditContracted) {
+        merged.whatsappAuditContracted = prev.whatsappAuditContracted;
+      }
+
+      if (prev.planValidUntil && !incoming.planValidUntil) {
+        merged.planValidUntil = prev.planValidUntil;
+      }
+
+      if (prev.brandColors && !incoming.brandColors) {
+        merged.brandColors = prev.brandColors;
+      }
+
+      if (prev.erp && !incoming.erp) {
+        merged.erp = prev.erp;
+      }
+
+      if (prev.ownerId && (!incoming.ownerId || !String(incoming.ownerId).trim())) {
+        merged.ownerId = prev.ownerId;
+      }
+    }
+
+    return encryptMerchantSensitiveFields(merged, prev);
+  }
+
   // Verify CSRF origin/header when cookie authentication is used on mutating API calls
   function verifyCookieCsrf(req) {
     const method = req.method.toUpperCase();
@@ -1307,7 +1647,7 @@ export function createAtenntoApp() {
   // ==================== HEALTH ====================
   app.get('/api/health', (_req, res) => {
     const merchantsCount = db
-      .prepare('SELECT COUNT(*) AS count FROM merchants')
+      .prepare('SELECT COUNT(*) AS count FROM merchants WHERE deleted_at IS NULL')
       .get();
     const usersCount = db
       .prepare('SELECT COUNT(*) AS count FROM users')
@@ -1632,7 +1972,7 @@ export function createAtenntoApp() {
 
   app.get('/api/admin/legal-consents', requireAdmin, (_req, res) => {
     const consents = db
-      .prepare('SELECT * FROM legal_consents ORDER BY id DESC LIMIT 200')
+      .prepare('SELECT * FROM legal_consents ORDER BY created_at_utc DESC LIMIT 300')
       .all();
     res.json({ ok: true, total: consents.length, consents });
   });
@@ -1770,7 +2110,7 @@ export function createAtenntoApp() {
 
   app.get('/api/admin/pqrs', requireAdmin, (_req, res) => {
     const tickets = db
-      .prepare('SELECT * FROM pqrs_tickets ORDER BY id DESC LIMIT 200')
+      .prepare('SELECT * FROM pqrs_tickets ORDER BY created_at_utc DESC LIMIT 250')
       .all();
     res.json({ ok: true, total: tickets.length, tickets });
   });
@@ -1798,7 +2138,7 @@ export function createAtenntoApp() {
 
     if (rawMerchantId) {
       const merchantExists = db
-        .prepare('SELECT id FROM merchants WHERE id = ? LIMIT 1')
+        .prepare('SELECT id FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
         .get(rawMerchantId);
       if (!merchantExists) {
         res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
@@ -1814,6 +2154,451 @@ export function createAtenntoApp() {
       db.prepare('SELECT * FROM users WHERE id = ?').get(userId),
     );
     res.json({ ok: true, user: updatedUser });
+  });
+
+  // ==================== ADMIN OWNERS SYNC & ASSIGNMENT (SQLite users + merchants) ====================
+  app.get('/api/admin/owners', requireAdmin, (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT id, role, name, email, phone, merchant_id, status, created_at
+         FROM users
+         WHERE role = 'owner'
+         ORDER BY created_at DESC
+         LIMIT 1000`,
+      )
+      .all();
+    const owners = rows.map((row) => ({
+      id: row.id,
+      nombre: row.name || 'Comerciante ATENNTO',
+      email: row.email || '',
+      telefono: row.phone || '',
+      merchantId: row.merchant_id || undefined,
+      status: row.status || 'activo',
+      createdAt: row.created_at ? Date.parse(row.created_at) || Date.now() : Date.now(),
+    }));
+    res.json({ ok: true, total: owners.length, owners });
+  });
+
+  app.post('/api/admin/owners/assign', requireAdmin, async (req, res) => {
+    const body = req.body || {};
+    const businessId = typeof body.businessId === 'string' ? body.businessId.trim().slice(0, 120) : '';
+    const ownerInput = body.owner && typeof body.owner === 'object' ? body.owner : {};
+    const requestedOwnerId =
+      typeof ownerInput.id === 'string' && ownerInput.id.trim()
+        ? ownerInput.id.trim().slice(0, 120)
+        : `own-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const nombre =
+      typeof ownerInput.nombre === 'string' && ownerInput.nombre.trim()
+        ? ownerInput.nombre.trim().slice(0, 140)
+        : 'Comerciante ATENNTO';
+    const email = normalizeEmail(ownerInput.email || '');
+    const phone = typeof ownerInput.telefono === 'string' ? ownerInput.telefono.trim().slice(0, 32) : '';
+    const rawPassword = typeof ownerInput.password === 'string' ? ownerInput.password.trim() : '';
+
+    if (!businessId) {
+      res.status(400).json({ ok: false, error: 'ID del comercio requerido.' });
+      return;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: 'Correo electrónico válido del propietario requerido.' });
+      return;
+    }
+
+    const merchantRow = db
+      .prepare('SELECT * FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
+      .get(businessId);
+    if (!merchantRow) {
+      res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
+      return;
+    }
+
+    const existingByEmail = db
+      .prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1')
+      .get(email);
+    if (existingByEmail && canonicalRole(existingByEmail.role) === 'superadmin') {
+      res.status(409).json({
+        ok: false,
+        error: 'Este correo pertenece a un Super Administrador y no puede reasignarse como comerciante.',
+      });
+      return;
+    }
+
+    const existingById = db
+      .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+      .get(requestedOwnerId);
+    if (existingById && canonicalRole(existingById.role) === 'superadmin') {
+      res.status(409).json({
+        ok: false,
+        error: 'El ID de usuario pertenece a un Super Administrador.',
+      });
+      return;
+    }
+
+    const existingUser = existingByEmail || existingById || null;
+    if (!existingUser && rawPassword.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Define una clave de acceso de al menos 6 caracteres para el nuevo propietario.',
+      });
+      return;
+    }
+
+    const passwordHash =
+      rawPassword.length >= 6
+        ? await bcrypt.hash(rawPassword, 10)
+        : existingUser.password_hash;
+    const nowIso = new Date().toISOString();
+    const finalOwnerId = existingUser ? existingUser.id : requestedOwnerId;
+
+    const assignTx = db.transaction(() => {
+      if (existingUser) {
+        db.prepare(
+          `UPDATE users
+           SET role = 'owner',
+               name = ?,
+               email = ?,
+               phone = COALESCE(NULLIF(?, ''), phone),
+               password_hash = ?,
+               merchant_id = ?,
+               status = 'activo'
+           WHERE id = ?`,
+        ).run(nombre, email, phone, passwordHash, businessId, finalOwnerId);
+      } else {
+        db.prepare(
+          `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+           VALUES (?, 'owner', ?, ?, ?, ?, ?, 'activo', ?)`,
+        ).run(
+          finalOwnerId,
+          nombre,
+          email,
+          phone || null,
+          passwordHash,
+          businessId,
+          nowIso,
+        );
+      }
+
+      const prevObj = safeJsonParse(merchantRow.data_json, { id: businessId });
+      const prevOwnerId = prevObj.ownerId || null;
+      const nextVersion = Number(merchantRow.version || 1) + 1;
+      const mergedMerchant = {
+        ...prevObj,
+        id: businessId,
+        ownerId: finalOwnerId,
+      };
+      db.prepare(
+        `UPDATE merchants
+         SET data_json = ?,
+             version = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(JSON.stringify(mergedMerchant), nextVersion, nowIso, businessId);
+
+      insertServerAuditLog(req, {
+        action: 'OWNER_ASSIGN_INDIVIDUAL',
+        entityType: 'merchant',
+        entityId: businessId,
+        beforeData: { ownerId: prevOwnerId },
+        afterData: { ownerId: finalOwnerId, email, merchantId: businessId },
+      });
+
+      return {
+        merchant: {
+          ...sanitizeMerchantForResponse(mergedMerchant, { includePrivate: true }),
+          version: nextVersion,
+        },
+      };
+    });
+
+    const result = assignTx();
+    const persistedUser = db
+      .prepare('SELECT id, name, email, phone, merchant_id, created_at FROM users WHERE id = ? LIMIT 1')
+      .get(finalOwnerId);
+
+    res.json({
+      ok: true,
+      owner: {
+        id: persistedUser.id,
+        nombre: persistedUser.name || nombre,
+        email: persistedUser.email || email,
+        telefono: persistedUser.phone || phone,
+        merchantId: persistedUser.merchant_id || businessId,
+        createdAt: persistedUser.created_at
+          ? Date.parse(persistedUser.created_at) || Date.now()
+          : Date.now(),
+      },
+      merchant: result.merchant,
+    });
+  });
+
+  app.post('/api/admin/owners/generate-launch', requireAdmin, async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) {
+      res.status(400).json({ ok: false, error: 'Lista de cuentas a generar vacía.' });
+      return;
+    }
+    if (items.length > 500) {
+      res.status(400).json({ ok: false, error: 'Máximo 500 cuentas por lote.' });
+      return;
+    }
+
+    const prepared = [];
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const businessId =
+        typeof rawItem.businessId === 'string' ? rawItem.businessId.trim().slice(0, 120) : '';
+      const ownerIn = rawItem.owner && typeof rawItem.owner === 'object' ? rawItem.owner : {};
+      const email = normalizeEmail(ownerIn.email || '');
+      const rawPassword = typeof ownerIn.password === 'string' ? ownerIn.password.trim() : '';
+      if (!businessId || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+
+      const requestedId =
+        typeof ownerIn.id === 'string' && ownerIn.id.trim()
+          ? ownerIn.id.trim().slice(0, 120)
+          : `own-launch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const nombre =
+        typeof ownerIn.nombre === 'string' && ownerIn.nombre.trim()
+          ? ownerIn.nombre.trim().slice(0, 140)
+          : 'Comerciante ATENNTO';
+      const phone = typeof ownerIn.telefono === 'string' ? ownerIn.telefono.trim().slice(0, 32) : '';
+      const effectivePlainPassword =
+        rawPassword.length >= 6
+          ? rawPassword
+          : `At${crypto.randomBytes(5).toString('hex')}!`;
+      const passwordHash = await bcrypt.hash(effectivePlainPassword, 10);
+
+      prepared.push({
+        businessId,
+        requestedId,
+        nombre,
+        email,
+        phone,
+        passwordHash,
+      });
+    }
+
+    if (prepared.length === 0) {
+      res.status(400).json({ ok: false, error: 'No se encontraron cuentas válidas para generar.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const batchTx = db.transaction(() => {
+      const createdOwners = [];
+      const updatedMerchants = [];
+
+      for (const entry of prepared) {
+        const merchantRow = db
+          .prepare('SELECT * FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
+          .get(entry.businessId);
+        if (!merchantRow) continue;
+
+        const existingByEmail = db
+          .prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1')
+          .get(entry.email);
+        if (existingByEmail && canonicalRole(existingByEmail.role) === 'superadmin') {
+          continue;
+        }
+        const existingById = db
+          .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+          .get(entry.requestedId);
+        if (existingById && canonicalRole(existingById.role) === 'superadmin') {
+          continue;
+        }
+
+        const existingUser = existingByEmail || existingById || null;
+        const finalOwnerId = existingUser ? existingUser.id : entry.requestedId;
+        const effectiveHash = existingUser?.password_hash || entry.passwordHash;
+
+        if (existingUser) {
+          db.prepare(
+            `UPDATE users
+             SET role = 'owner',
+                 name = ?,
+                 email = ?,
+                 phone = COALESCE(NULLIF(?, ''), phone),
+                 password_hash = ?,
+                 merchant_id = ?,
+                 status = 'activo'
+             WHERE id = ?`,
+          ).run(entry.nombre, entry.email, entry.phone, effectiveHash, entry.businessId, finalOwnerId);
+        } else {
+          db.prepare(
+            `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+             VALUES (?, 'owner', ?, ?, ?, ?, ?, 'activo', ?)`,
+          ).run(
+            finalOwnerId,
+            entry.nombre,
+            entry.email,
+            entry.phone || null,
+            effectiveHash,
+            entry.businessId,
+            nowIso,
+          );
+        }
+
+        const prevObj = safeJsonParse(merchantRow.data_json, { id: entry.businessId });
+        const nextVersion = Number(merchantRow.version || 1) + 1;
+        const mergedMerchant = {
+          ...prevObj,
+          id: entry.businessId,
+          ownerId: finalOwnerId,
+        };
+        db.prepare(
+          `UPDATE merchants
+           SET data_json = ?,
+               version = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        ).run(JSON.stringify(mergedMerchant), nextVersion, nowIso, entry.businessId);
+
+        createdOwners.push({
+          id: finalOwnerId,
+          nombre: entry.nombre,
+          email: entry.email,
+          telefono: entry.phone,
+          merchantId: entry.businessId,
+          createdAt: Date.now(),
+        });
+        updatedMerchants.push({
+          ...sanitizeMerchantForResponse(mergedMerchant, { includePrivate: true }),
+          version: nextVersion,
+        });
+      }
+
+      insertServerAuditLog(req, {
+        action: 'OWNER_GENERATE_LAUNCH_BATCH',
+        entityType: 'merchant',
+        entityId: 'batch',
+        afterData: {
+          count: createdOwners.length,
+          merchantIds: updatedMerchants.slice(0, 40).map((m) => m.id),
+        },
+      });
+
+      return { createdOwners, updatedMerchants };
+    });
+
+    const batchResult = batchTx();
+    res.json({
+      ok: true,
+      count: batchResult.createdOwners.length,
+      createdOwners: batchResult.createdOwners,
+      updatedMerchants: batchResult.updatedMerchants,
+    });
+  });
+
+  // ==================== DAILY TAGS (SQLite app_meta) ====================
+  function sanitizeDailyTagsPayload(rawTags) {
+    if (!Array.isArray(rawTags)) return [];
+    const cleaned = [];
+    for (const item of rawTags.slice(0, 120)) {
+      if (!item || typeof item !== 'object') continue;
+      const id =
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim().slice(0, 120)
+          : `tag-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const tag =
+        typeof item.tag === 'string' && item.tag.trim()
+          ? item.tag.trim().slice(0, 80)
+          : typeof item.label === 'string' && item.label.trim()
+            ? item.label.trim().slice(0, 80)
+            : '';
+      if (!tag) continue;
+      const activeDateIso =
+        typeof item.activeDateIso === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(item.activeDateIso.trim())
+          ? item.activeDateIso.trim()
+          : new Date().toISOString().slice(0, 10);
+      cleaned.push({
+        id,
+        tag,
+        label:
+          typeof item.label === 'string' && item.label.trim()
+            ? item.label.trim().slice(0, 80)
+            : undefined,
+        emoji:
+          typeof item.emoji === 'string' && item.emoji.trim()
+            ? item.emoji.trim().slice(0, 16)
+            : undefined,
+        description:
+          typeof item.description === 'string' && item.description.trim()
+            ? item.description.trim().slice(0, 240)
+            : undefined,
+        active: Boolean(item.active),
+        activeDateIso,
+        expiresMode: item.expiresMode === 'permanente' ? 'permanente' : 'solo_hoy',
+        sectorHint:
+          typeof item.sectorHint === 'string' && item.sectorHint.trim()
+            ? item.sectorHint.trim().slice(0, 60)
+            : 'Todos',
+        createdAtTs:
+          typeof item.createdAtTs === 'number' && Number.isFinite(item.createdAtTs)
+            ? item.createdAtTs
+            : Date.now(),
+        createdAt:
+          typeof item.createdAt === 'string' && item.createdAt.trim()
+            ? item.createdAt.trim().slice(0, 60)
+            : undefined,
+        createdBy:
+          typeof item.createdBy === 'string' && item.createdBy.trim()
+            ? item.createdBy.trim().slice(0, 120)
+            : 'Torre de Control',
+      });
+    }
+    return cleaned;
+  }
+
+  app.get('/api/daily-tags', (_req, res) => {
+    const row = db
+      .prepare('SELECT value, updated_at FROM app_meta WHERE key = ? LIMIT 1')
+      .get('daily_tags_json');
+    const parsed = row && row.value ? safeJsonParse(row.value, null) : null;
+    res.json({
+      ok: true,
+      initialized: Boolean(row),
+      tags: Array.isArray(parsed) ? parsed : null,
+      updatedAt: row?.updated_at || null,
+    });
+  });
+
+  app.put('/api/admin/daily-tags', requireAdmin, (req, res) => {
+    if (!Array.isArray(req.body?.tags)) {
+      res.status(400).json({ ok: false, error: 'Arreglo de etiquetas diarias requerido.' });
+      return;
+    }
+    const sanitizedTags = sanitizeDailyTagsPayload(req.body.tags);
+    const prevRow = db
+      .prepare('SELECT value FROM app_meta WHERE key = ? LIMIT 1')
+      .get('daily_tags_json');
+    const prevList = prevRow && prevRow.value ? safeJsonParse(prevRow.value, []) : [];
+    const nowIso = new Date().toISOString();
+
+    const saveTagsTx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('daily_tags_json', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(JSON.stringify(sanitizedTags), nowIso);
+
+      insertServerAuditLog(req, {
+        action: 'DAILY_TAGS_UPDATE',
+        entityType: 'daily_tags',
+        entityId: 'daily_tags_json',
+        beforeData: { count: Array.isArray(prevList) ? prevList.length : 0 },
+        afterData: {
+          count: sanitizedTags.length,
+          tags: sanitizedTags.slice(0, 20).map((t) => t.tag),
+        },
+      });
+    });
+    saveTagsTx();
+
+    res.json({
+      ok: true,
+      tags: sanitizedTags,
+      updatedAt: nowIso,
+    });
   });
 
   // ==================== SITE MEDIA & BANNERS CMS (SQLite app_meta) ====================
@@ -2256,6 +3041,14 @@ export function createAtenntoApp() {
     });
   });
 
+  // ==================== AUDIT LOGS (ADMIN ONLY) ====================
+  app.get('/api/admin/audit-logs', requireAdmin, (_req, res) => {
+    const logs = db
+      .prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200')
+      .all();
+    res.json({ ok: true, total: logs.length, logs });
+  });
+
   // ==================== MERCHANTS CRUD + IMPORT/EXPORT ====================
   app.get('/api/merchants', (req, res) => {
     const authUser = extractAuth(req);
@@ -2266,12 +3059,12 @@ export function createAtenntoApp() {
     const rows = statusFilter
       ? db
           .prepare(
-            'SELECT id, data_json, status, updated_at FROM merchants WHERE status = ? ORDER BY updated_at DESC',
+            'SELECT id, data_json, status, version, updated_at FROM merchants WHERE status = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
           )
           .all(statusFilter)
       : db
           .prepare(
-            'SELECT id, data_json, status, updated_at FROM merchants ORDER BY updated_at DESC',
+            'SELECT id, data_json, status, version, updated_at FROM merchants WHERE deleted_at IS NULL ORDER BY updated_at DESC',
           )
           .all();
 
@@ -2287,8 +3080,8 @@ export function createAtenntoApp() {
               authUser &&
                 (parsed.ownerId === authUser.id || authUser.merchant_id === resolvedId),
             );
-          merchants.push(
-            sanitizeMerchantForResponse(
+          merchants.push({
+            ...sanitizeMerchantForResponse(
               {
                 ...parsed,
                 id: resolvedId,
@@ -2296,7 +3089,9 @@ export function createAtenntoApp() {
               },
               { includePrivate: canSeePrivate },
             ),
-          );
+            version: Number(row.version || 1),
+            updatedAt: row.updated_at,
+          });
         }
       } catch {
         // Skip invalid JSON row
@@ -2310,10 +3105,12 @@ export function createAtenntoApp() {
     });
   });
 
-  // Export all merchants (Admin / Control Tower only)
+  // Export all active merchants (Admin / Control Tower only) — NEVER leaks raw enc:v1:... ciphertext
   app.get('/api/merchants/export', requireAdmin, (_req, res) => {
     const rows = db
-      .prepare('SELECT id, data_json, status, updated_at FROM merchants ORDER BY updated_at DESC')
+      .prepare(
+        'SELECT id, data_json, status, version, updated_at FROM merchants WHERE deleted_at IS NULL ORDER BY updated_at DESC',
+      )
       .all();
 
     const merchants = [];
@@ -2321,7 +3118,21 @@ export function createAtenntoApp() {
       try {
         const parsed = JSON.parse(row.data_json);
         if (parsed && typeof parsed === 'object') {
-          merchants.push({ ...parsed, id: parsed.id || row.id });
+          const maskedRecord = sanitizeMerchantForResponse(
+            {
+              ...parsed,
+              id: parsed.id || row.id,
+              publicStatus: parsed.publicStatus || row.status || 'activo',
+            },
+            { includePrivate: true },
+          );
+          const safeExportRecord = scrubEncryptedValuesDeep(maskedRecord);
+          merchants.push({
+            ...safeExportRecord,
+            id: safeExportRecord.id || row.id,
+            version: Number(row.version || 1),
+            updatedAt: row.updated_at,
+          });
         }
       } catch {
         // Skip invalid JSON row
@@ -2332,6 +3143,7 @@ export function createAtenntoApp() {
     res.json({
       ok: true,
       schema: 'atennto-cisneros-master-backup-v1',
+      piiMasked: true,
       exportedAt: new Date().toISOString(),
       total: merchants.length,
       data: {
@@ -2341,16 +3153,18 @@ export function createAtenntoApp() {
     });
   });
 
-  // Bulk import merchants (Admin / Control Tower only)
+  // Bulk import merchants (Admin / Control Tower only) — Transactional & non-destructive
   app.post('/api/merchants/import', requireAdmin, (req, res) => {
     const body = req.body;
     let rawList = [];
     let mode = 'merge';
+    let confirmReplace = false;
 
     if (Array.isArray(body)) {
       rawList = body;
     } else if (body && typeof body === 'object') {
       mode = body.mode === 'replace' ? 'replace' : 'merge';
+      confirmReplace = body.confirmReplace === true;
       if (Array.isArray(body.merchants)) {
         rawList = body.merchants;
       } else if (Array.isArray(body.businesses)) {
@@ -2384,67 +3198,189 @@ export function createAtenntoApp() {
       return;
     }
 
+    if (mode === 'replace' && !confirmReplace) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'El modo reemplazo prohíbe borrados sin confirmación explícita (confirmReplace: true) y respaldo previo en auditoría.',
+      });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
-    const checkExists = db.prepare('SELECT id FROM merchants WHERE id = ?');
+    const selectByIdStmt = db.prepare(
+      'SELECT id, data_json, status, version, deleted_at FROM merchants WHERE id = ? LIMIT 1',
+    );
     const upsertStmt = db.prepare(`
-      INSERT INTO merchants (id, data_json, status, updated_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO merchants (id, data_json, status, version, deleted_at, updated_at)
+      VALUES (?, ?, ?, 1, NULL, ?)
       ON CONFLICT(id) DO UPDATE SET
         data_json = excluded.data_json,
         status = excluded.status,
+        version = merchants.version + 1,
+        deleted_at = NULL,
         updated_at = excluded.updated_at
+    `);
+    const softArchiveStmt = db.prepare(`
+      UPDATE merchants
+      SET deleted_at = ?,
+          status = 'archivado',
+          version = version + 1,
+          updated_at = ?
+      WHERE id = ? AND deleted_at IS NULL
     `);
 
     let inserted = 0;
     let updated = 0;
+    let archived = 0;
 
     const runImport = db.transaction((items) => {
-      if (mode === 'replace') {
-        db.prepare('DELETE FROM merchants').run();
+      // Construir índice de comercios existentes (por id y por clave única nombre+teléfono) sin ejecutar jamás DELETE físico
+      const existingRows = db
+        .prepare('SELECT id, data_json, status, version, deleted_at FROM merchants')
+        .all();
+      const lookupByComposite = new Map();
+      const activeBeforeSummary = [];
+
+      for (const row of existingRows) {
+        try {
+          const parsed = JSON.parse(row.data_json);
+          if (parsed && typeof parsed === 'object') {
+            const key = normalizeMerchantLookupKey(parsed.nombre, parsed.telefono);
+            if (key && !lookupByComposite.has(key)) {
+              lookupByComposite.set(key, { row, parsed });
+            }
+            if (!row.deleted_at) {
+              activeBeforeSummary.push({
+                id: row.id,
+                nombre: parsed.nombre || row.id,
+                status: row.status,
+                version: Number(row.version || 1),
+                hasReceiverAccount: Boolean(parsed.receiverAccount),
+                catalogCount: Array.isArray(parsed.catalog) ? parsed.catalog.length : 0,
+              });
+            }
+          }
+        } catch {
+          // Skip invalid JSON row
+        }
       }
+
+      if (mode === 'replace') {
+        insertServerAuditLog(req, {
+          action: 'MERCHANTS_IMPORT_REPLACE_PRE_BACKUP',
+          entityType: 'merchants_batch',
+          entityId: `replace-${nowIso}`,
+          beforeData: {
+            activeCount: activeBeforeSummary.length,
+            merchants: activeBeforeSummary.slice(0, 150),
+          },
+          afterData: {
+            incomingCount: items.length,
+            confirmReplace: true,
+          },
+        });
+      }
+
+      const touchedIds = new Set();
+
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
-        const cleanId =
+        const requestedId =
           typeof item.id === 'string' && item.id.trim().length > 0
             ? item.id.trim().slice(0, 120)
-            : `biz-${Date.now()}-${i}`;
-        const status =
-          typeof item.publicStatus === 'string' && item.publicStatus.trim()
-            ? item.publicStatus.trim()
-            : 'activo';
-        const existsRow = db
-          .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
-          .get(cleanId);
+            : '';
+
+        let existsRow = requestedId ? selectByIdStmt.get(requestedId) : null;
         let prevObj = null;
+        let resolvedId = requestedId;
+
         if (existsRow) {
           try {
             prevObj = JSON.parse(existsRow.data_json);
           } catch {
             prevObj = null;
           }
+        } else {
+          const compositeKey = normalizeMerchantLookupKey(item.nombre, item.telefono);
+          const matchedByKey = compositeKey ? lookupByComposite.get(compositeKey) : null;
+          if (matchedByKey) {
+            existsRow = matchedByKey.row;
+            prevObj = matchedByKey.parsed;
+            resolvedId = matchedByKey.row.id;
+          }
         }
-        const record = encryptMerchantSensitiveFields(
-          { ...item, id: cleanId, publicStatus: status },
+
+        if (!resolvedId) {
+          resolvedId = `biz-${Date.now()}-${i}`;
+        }
+
+        const status =
+          typeof item.publicStatus === 'string' && item.publicStatus.trim()
+            ? item.publicStatus.trim()
+            : prevObj?.publicStatus || existsRow?.status || 'activo';
+
+        const record = mergeMerchantPreservingCriticalMetadata(
           prevObj,
+          item,
+          resolvedId,
+          status,
         );
-        upsertStmt.run(cleanId, JSON.stringify(record), status, nowIso);
+        upsertStmt.run(resolvedId, JSON.stringify(record), status, nowIso);
+        touchedIds.add(resolvedId);
+
         if (existsRow) {
           updated += 1;
         } else {
           inserted += 1;
         }
       }
+
+      // En modo replace confirmado, nunca ejecutamos DELETE físico: solo archivado lógico (soft-delete)
+      if (mode === 'replace') {
+        for (const row of existingRows) {
+          if (!row.deleted_at && !touchedIds.has(row.id)) {
+            const info = softArchiveStmt.run(nowIso, nowIso, row.id);
+            if (info.changes > 0) {
+              archived += 1;
+            }
+          }
+        }
+      }
+
+      insertServerAuditLog(req, {
+        action: mode === 'replace' ? 'MERCHANTS_IMPORT_REPLACE' : 'MERCHANTS_IMPORT_MERGE',
+        entityType: 'merchants_batch',
+        entityId: `import-${nowIso}`,
+        beforeData: { activeCount: activeBeforeSummary.length },
+        afterData: { inserted, updated, archived, incomingCount: items.length },
+      });
     });
 
     runImport(validItems);
 
     const allRows = db
-      .prepare('SELECT id, data_json FROM merchants ORDER BY updated_at DESC')
+      .prepare(
+        'SELECT id, data_json, status, version, updated_at FROM merchants WHERE deleted_at IS NULL ORDER BY updated_at DESC',
+      )
       .all();
     const merchants = allRows
       .map((r) => {
         try {
-          return JSON.parse(r.data_json);
+          const parsed = JSON.parse(r.data_json);
+          if (!parsed || typeof parsed !== 'object') return null;
+          return {
+            ...sanitizeMerchantForResponse(
+              {
+                ...parsed,
+                id: parsed.id || r.id,
+                publicStatus: parsed.publicStatus || r.status || 'activo',
+              },
+              { includePrivate: true },
+            ),
+            version: Number(r.version || 1),
+            updatedAt: r.updated_at,
+          };
         } catch {
           return null;
         }
@@ -2456,12 +3392,159 @@ export function createAtenntoApp() {
       mode,
       imported: inserted,
       updated,
+      archived,
       total: merchants.length,
       merchants,
     });
   });
 
-  // Create merchant
+  // Batch transactional merchant update (Admin / Control Tower only) with optimistic concurrency
+  app.post('/api/merchants/batch-update', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const updates = Array.isArray(body.updates) ? body.updates : [];
+    const actionLabel =
+      typeof body.action === 'string' && body.action.trim()
+        ? body.action.trim().slice(0, 80)
+        : 'MERCHANTS_BATCH_UPDATE';
+
+    if (updates.length === 0 || updates.length > 500) {
+      res.status(400).json({
+        ok: false,
+        error: 'Se requiere un lote válido de entre 1 y 500 actualizaciones de comercios.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const selectStmt = db.prepare(
+      'SELECT id, data_json, status, version FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+    );
+    const updateWithVersionStmt = db.prepare(`
+      UPDATE merchants
+      SET data_json = ?, status = ?, version = version + 1, updated_at = ?
+      WHERE id = ? AND version = ? AND deleted_at IS NULL
+    `);
+
+    const updatedMerchants = [];
+    let conflictError = null;
+
+    const runBatch = db.transaction(() => {
+      for (const entry of updates) {
+        const merchantId = String(entry?.id || '').trim();
+        const patch = entry?.patch && typeof entry.patch === 'object' ? entry.patch : null;
+        if (!merchantId || !patch) continue;
+
+        const existingRow = selectStmt.get(merchantId);
+        if (!existingRow) continue;
+
+        const expectedVersion =
+          entry.version !== undefined && entry.version !== null
+            ? Number(entry.version)
+            : Number(existingRow.version || 1);
+
+        if (
+          !Number.isInteger(expectedVersion) ||
+          expectedVersion !== Number(existingRow.version || 1)
+        ) {
+          conflictError = {
+            merchantId,
+            currentVersion: Number(existingRow.version || 1),
+          };
+          throw new Error('BATCH_VERSION_CONFLICT');
+        }
+
+        let existingObj = {};
+        try {
+          existingObj = JSON.parse(existingRow.data_json);
+        } catch {
+          existingObj = {};
+        }
+
+        const safePatch = { ...patch };
+        delete safePatch.password;
+        delete safePatch.passwordHash;
+        delete safePatch.password_hash;
+        delete safePatch.secret;
+        delete safePatch.token;
+        delete safePatch.privateKey;
+        delete safePatch.version;
+        delete safePatch.updatedAt;
+
+        const nextStatus =
+          typeof safePatch.publicStatus === 'string' && safePatch.publicStatus.trim()
+            ? safePatch.publicStatus.trim()
+            : existingRow.status || existingObj.publicStatus || 'activo';
+
+        const merged = encryptMerchantSensitiveFields(
+          {
+            ...existingObj,
+            ...safePatch,
+            id: merchantId,
+            publicStatus: nextStatus,
+          },
+          existingObj,
+        );
+
+        const info = updateWithVersionStmt.run(
+          JSON.stringify(merged),
+          nextStatus,
+          nowIso,
+          merchantId,
+          expectedVersion,
+        );
+
+        if (info.changes === 0) {
+          conflictError = {
+            merchantId,
+            currentVersion: Number(existingRow.version || 1),
+          };
+          throw new Error('BATCH_VERSION_CONFLICT');
+        }
+
+        const nextVersion = expectedVersion + 1;
+        updatedMerchants.push({
+          ...sanitizeMerchantForResponse(merged, { includePrivate: true }),
+          version: nextVersion,
+          updatedAt: nowIso,
+        });
+      }
+
+      insertServerAuditLog(req, {
+        action: actionLabel,
+        entityType: 'merchants_batch',
+        entityId: `batch-${nowIso}`,
+        beforeData: { requestedCount: updates.length },
+        afterData: {
+          updatedCount: updatedMerchants.length,
+          ids: updatedMerchants.map((m) => m.id).slice(0, 100),
+        },
+      });
+    });
+
+    try {
+      runBatch();
+    } catch (err) {
+      if (err instanceof Error && err.message === 'BATCH_VERSION_CONFLICT') {
+        res.status(409).json({
+          ok: false,
+          conflict: true,
+          error:
+            'Conflicto de edición en lote: al menos un comercio fue modificado desde otro dispositivo. Recarga los datos antes de reintentar.',
+          conflictDetail: conflictError,
+        });
+        return;
+      }
+      throw err;
+    }
+
+    res.json({
+      ok: true,
+      updated: updatedMerchants.length,
+      merchants: updatedMerchants,
+    });
+  });
+
+  // Create merchant (atomic transaction)
   app.post('/api/merchants', requireAuth, (req, res) => {
     const user = req.user;
     const role = canonicalRole(user.role);
@@ -2514,7 +3597,7 @@ export function createAtenntoApp() {
         : `biz-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
 
     const existingRow = db
-      .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+      .prepare('SELECT id, data_json, status, version, deleted_at FROM merchants WHERE id = ? LIMIT 1')
       .get(id);
 
     let existingObj = null;
@@ -2544,6 +3627,8 @@ export function createAtenntoApp() {
     delete sanitizedInput.secret;
     delete sanitizedInput.token;
     delete sanitizedInput.privateKey;
+    delete sanitizedInput.version;
+    delete sanitizedInput.updatedAt;
 
     const status = admin
       ? typeof sanitizedInput.publicStatus === 'string' &&
@@ -2564,35 +3649,65 @@ export function createAtenntoApp() {
     );
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO merchants (id, data_json, status, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         data_json = excluded.data_json,
-         status = excluded.status,
-         updated_at = excluded.updated_at`,
-    ).run(id, JSON.stringify(record), status, nowIso);
+    let savedVersion = 1;
 
-    if (hasMerchantKybConsentInReq) {
-      insertLegalConsentRecord(req, {
-        userId: user.id,
-        role,
-        consentType: 'merchant_kyb',
-        policyVersion: extractConsentPolicyVersion(body.merchant || body),
+    const createMerchantTx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO merchants (id, data_json, status, version, deleted_at, updated_at)
+         VALUES (?, ?, ?, 1, NULL, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           data_json = excluded.data_json,
+           status = excluded.status,
+           version = merchants.version + 1,
+           deleted_at = NULL,
+           updated_at = excluded.updated_at`,
+      ).run(id, JSON.stringify(record), status, nowIso);
+
+      const savedRow = db
+        .prepare('SELECT version FROM merchants WHERE id = ? LIMIT 1')
+        .get(id);
+      savedVersion = Number(savedRow?.version || 1);
+
+      if (hasMerchantKybConsentInReq) {
+        insertLegalConsentRecord(req, {
+          userId: user.id,
+          role,
+          consentType: 'merchant_kyb',
+          policyVersion: extractConsentPolicyVersion(body.merchant || body),
+        });
+      }
+
+      if (role === 'owner' && !user.merchant_id) {
+        db.prepare('UPDATE users SET merchant_id = ? WHERE id = ?').run(id, user.id);
+      }
+
+      insertServerAuditLog(req, {
+        action: existingRow ? 'MERCHANT_UPSERT' : 'MERCHANT_CREATE',
+        entityType: 'merchant',
+        entityId: id,
+        beforeData: existingObj
+          ? sanitizeMerchantForResponse(existingObj, { includePrivate: false })
+          : null,
+        afterData: {
+          ...sanitizeMerchantForResponse(record, { includePrivate: false }),
+          version: savedVersion,
+        },
       });
-    }
+    });
 
-    if (role === 'owner' && !user.merchant_id) {
-      db.prepare('UPDATE users SET merchant_id = ? WHERE id = ?').run(id, user.id);
-    }
+    createMerchantTx();
 
     res.status(201).json({
       ok: true,
-      merchant: sanitizeMerchantForResponse(record, { includePrivate: true }),
+      merchant: {
+        ...sanitizeMerchantForResponse(record, { includePrivate: true }),
+        version: savedVersion,
+        updatedAt: nowIso,
+      },
     });
   });
 
-  // Update merchant
+  // Update merchant with Optimistic Concurrency Control (version check -> HTTP 409 on conflict)
   app.put('/api/merchants/:id', requireAuth, (req, res) => {
     const merchantId = String(req.params.id || '').trim();
     if (!merchantId) {
@@ -2601,18 +3716,25 @@ export function createAtenntoApp() {
     }
 
     const existingRow = db
-      .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+      .prepare(
+        'SELECT id, data_json, status, version, updated_at FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      )
       .get(merchantId);
 
-    const existingObj = existingRow
-      ? (() => {
-          try {
-            return JSON.parse(existingRow.data_json);
-          } catch {
-            return {};
-          }
-        })()
-      : null;
+    if (!existingRow) {
+      res.status(404).json({
+        ok: false,
+        error: 'Comercio no encontrado o archivado en la base de datos.',
+      });
+      return;
+    }
+
+    let existingObj = {};
+    try {
+      existingObj = JSON.parse(existingRow.data_json);
+    } catch {
+      existingObj = {};
+    }
 
     const user = req.user;
     const admin = isAdminRole(user.role);
@@ -2631,23 +3753,41 @@ export function createAtenntoApp() {
     const body = req.body || {};
     const rawPatch =
       body.merchant && typeof body.merchant === 'object' ? { ...body.merchant } : { ...body };
+
+    const rawExpectedVersion =
+      body.version ?? body.expectedVersion ?? rawPatch.version;
+    const expectedVersion =
+      rawExpectedVersion !== undefined && rawExpectedVersion !== null
+        ? Number(rawExpectedVersion)
+        : 1;
+
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+      res.status(400).json({
+        ok: false,
+        error: 'Versión de concurrencia inválida. Recarga los datos del comercio e intenta de nuevo.',
+      });
+      return;
+    }
+
     delete rawPatch.password;
     delete rawPatch.passwordHash;
     delete rawPatch.password_hash;
     delete rawPatch.secret;
     delete rawPatch.token;
     delete rawPatch.privateKey;
+    delete rawPatch.version;
+    delete rawPatch.updatedAt;
 
     const merged = encryptMerchantSensitiveFields(
       {
-        ...(existingObj || {}),
+        ...existingObj,
         ...rawPatch,
         id: merchantId,
       },
       existingObj,
     );
 
-    const currentStatus = existingRow?.status || existingObj?.publicStatus || 'pendiente_aprobacion';
+    const currentStatus = existingRow.status || existingObj.publicStatus || 'pendiente_aprobacion';
     let nextStatus =
       typeof merged.publicStatus === 'string' && merged.publicStatus.trim()
         ? merged.publicStatus.trim()
@@ -2672,23 +3812,94 @@ export function createAtenntoApp() {
     merged.publicStatus = nextStatus;
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO merchants (id, data_json, status, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         data_json = excluded.data_json,
-         status = excluded.status,
-         updated_at = excluded.updated_at`,
-    ).run(merchantId, JSON.stringify(merged), nextStatus, nowIso);
+    let updatedOk = false;
+
+    const updateMerchantTx = db.transaction(() => {
+      const info = db
+        .prepare(
+          `UPDATE merchants
+           SET data_json = ?,
+               status = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+        )
+        .run(JSON.stringify(merged), nextStatus, nowIso, merchantId, expectedVersion);
+
+      if (info.changes === 0) {
+        return;
+      }
+
+      updatedOk = true;
+      insertServerAuditLog(req, {
+        action: 'MERCHANT_UPDATE',
+        entityType: 'merchant',
+        entityId: merchantId,
+        beforeData: {
+          ...sanitizeMerchantForResponse(existingObj, { includePrivate: false }),
+          version: Number(existingRow.version || 1),
+        },
+        afterData: {
+          ...sanitizeMerchantForResponse(merged, { includePrivate: false }),
+          version: expectedVersion + 1,
+        },
+      });
+    });
+
+    updateMerchantTx();
+
+    if (!updatedOk) {
+      const latestRow = db
+        .prepare(
+          'SELECT id, data_json, status, version, updated_at FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+        )
+        .get(merchantId);
+      let latestMerchant = null;
+      if (latestRow) {
+        try {
+          const parsedLatest = JSON.parse(latestRow.data_json);
+          latestMerchant = {
+            ...sanitizeMerchantForResponse(parsedLatest, { includePrivate: true }),
+            version: Number(latestRow.version || 1),
+            updatedAt: latestRow.updated_at,
+          };
+        } catch {
+          latestMerchant = null;
+        }
+      }
+      res.status(409).json({
+        ok: false,
+        conflict: true,
+        error:
+          'Conflicto de edición: este comercio fue actualizado desde otro dispositivo. Recarga los datos para evitar sobrescribir cambios.',
+        currentVersion: latestRow ? Number(latestRow.version || 1) : null,
+        currentMerchant: latestMerchant,
+      });
+      return;
+    }
 
     res.json({
       ok: true,
-      merchant: sanitizeMerchantForResponse(merged, { includePrivate: true }),
+      merchant: {
+        ...sanitizeMerchantForResponse(merged, { includePrivate: true }),
+        version: expectedVersion + 1,
+        updatedAt: nowIso,
+      },
     });
   });
 
-  // Delete merchant
+  // Soft-delete merchant (Strictly Superadmin only + immutable audit log)
   app.delete('/api/merchants/:id', requireAuth, (req, res) => {
+    const user = req.user;
+    if (!isAdminRole(user.role)) {
+      res.status(403).json({
+        ok: false,
+        error:
+          'Solo el Super Administrador en Torre de Control puede archivar o retirar comercios.',
+      });
+      return;
+    }
+
     const merchantId = String(req.params.id || '').trim();
     if (!merchantId) {
       res.status(400).json({ ok: false, error: 'ID de comercio requerido.' });
@@ -2696,10 +3907,12 @@ export function createAtenntoApp() {
     }
 
     const existingRow = db
-      .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
+      .prepare(
+        'SELECT id, data_json, status, version FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      )
       .get(merchantId);
     if (!existingRow) {
-      res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
+      res.status(404).json({ ok: false, error: 'Comercio no encontrado o ya archivado.' });
       return;
     }
 
@@ -2710,25 +3923,69 @@ export function createAtenntoApp() {
       existingObj = {};
     }
 
-    const user = req.user;
-    const canDelete =
-      isAdminRole(user.role) ||
-      existingObj.ownerId === user.id ||
-      user.merchant_id === merchantId;
+    const nowIso = new Date().toISOString();
+    const softDeleteTx = db.transaction(() => {
+      db.prepare(
+        `UPDATE merchants
+         SET deleted_at = CURRENT_TIMESTAMP,
+             status = 'archivado',
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL`,
+      ).run(nowIso, merchantId);
 
-    if (!canDelete) {
-      res.status(403).json({
-        ok: false,
-        error: 'No tienes permisos para eliminar este comercio.',
+      insertServerAuditLog(req, {
+        action: 'MERCHANT_SOFT_DELETE',
+        entityType: 'merchant',
+        entityId: merchantId,
+        beforeData: {
+          ...sanitizeMerchantForResponse(existingObj, { includePrivate: false }),
+          status: existingRow.status,
+          version: Number(existingRow.version || 1),
+        },
+        afterData: {
+          id: merchantId,
+          status: 'archivado',
+          deleted_at: nowIso,
+          version: Number(existingRow.version || 1) + 1,
+        },
       });
-      return;
-    }
+    });
 
-    db.prepare('DELETE FROM merchants WHERE id = ?').run(merchantId);
-    res.json({ ok: true, deletedId: merchantId });
+    softDeleteTx();
+    res.json({ ok: true, deletedId: merchantId, softDeleted: true });
   });
 
-  // ==================== ORDERS (SERVER-AUTHORITATIVE PRICING & OTP) ====================
+  // ==================== ORDERS (SERVER-AUTHORITATIVE PRICING, MULTI-MERCHANT SPLITS & OTP) ====================
+  function getOrderSplits(orderId) {
+    const splitRows = db
+      .prepare(
+        'SELECT * FROM order_merchant_splits WHERE order_id = ? ORDER BY id ASC',
+      )
+      .all(orderId);
+    return splitRows.map((s) => {
+      let splitItems = [];
+      try {
+        splitItems = JSON.parse(s.items_json || '[]');
+      } catch {
+        splitItems = [];
+      }
+      return {
+        id: s.id,
+        order_id: s.order_id,
+        order_reference: s.order_reference,
+        business_id: s.business_id,
+        merchant_name: s.merchant_name,
+        items: splitItems,
+        subtotal: Number(s.subtotal || 0),
+        status: s.status,
+        payment_status: s.payment_status,
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+      };
+    });
+  }
+
   function formatOrderRow(row, { hideOtp = false } = {}) {
     if (!row) return null;
     let parsedItems = [];
@@ -2737,6 +3994,7 @@ export function createAtenntoApp() {
     } catch {
       parsedItems = [];
     }
+    const merchantSplits = getOrderSplits(row.id);
     return {
       id: row.id,
       reference: row.reference,
@@ -2745,24 +4003,27 @@ export function createAtenntoApp() {
       customer_address: row.customer_address,
       zone: row.zone,
       items: parsedItems,
+      merchant_splits: merchantSplits,
       subtotal: Number(row.subtotal),
       delivery_fee: Number(row.delivery_fee),
       service_fee: Number(row.service_fee),
       total: Number(row.total),
       payment_method: row.payment_method,
       status: row.status,
+      route_stage: row.route_stage || null,
       payment_status: row.payment_status || 'pendiente',
       wompi_transaction_id: row.wompi_transaction_id || null,
       cash_collected: row.cash_collected !== null && row.cash_collected !== undefined ? Number(row.cash_collected) : null,
       business_id: row.business_id || null,
       buyer_id: row.buyer_id || null,
       courier_id: row.courier_id || null,
+      courier_name: row.courier_name || null,
       created_at: row.created_at,
       ...(hideOtp ? {} : { otp_pin: row.otp_pin }),
     };
   }
 
-  // Create order: strictly recalculates prices, freight, service fee, and OTP on the server
+  // Create order: strictly recalculates prices, freight, service fee, OTP, and multi-merchant Carriel splits atomically
   app.post('/api/orders', orderRateLimiter, (req, res) => {
     const authUser = extractAuth(req);
     const body = req.body || {};
@@ -2878,7 +4139,7 @@ export function createAtenntoApp() {
       let merchantObj = merchantCache.get(merchantId);
       if (!merchantObj) {
         const merchantRow = db
-          .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+          .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
           .get(merchantId);
         if (!merchantRow) {
           res.status(400).json({
@@ -3004,46 +4265,12 @@ export function createAtenntoApp() {
     const initialStatus = 'pendiente_despacho';
     const initialPaymentStatus = paymentMethod === 'wompi' ? 'pendiente_pasarela' : 'pendiente';
 
-    const insertResult = db
-      .prepare(
-        `INSERT INTO orders (
-          reference, customer_name, customer_phone, customer_address, zone,
-          items_json, subtotal, delivery_fee, service_fee, total,
-          payment_method, status, otp_pin, payment_status, idempotency_key,
-          business_id, buyer_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        reference,
-        customerName,
-        customerPhone,
-        customerAddress,
-        zoneLabelSummary,
-        JSON.stringify(resolvedItems),
-        subtotal,
-        deliveryFee,
-        serviceFee,
-        total,
-        paymentMethod,
-        initialStatus,
-        otpPin,
-        initialPaymentStatus,
-        idempotencyKey,
-        primaryBusinessId,
-        buyerId,
-      );
-
-    const createdRow = db
-      .prepare('SELECT * FROM orders WHERE id = ? LIMIT 1')
-      .get(insertResult.lastInsertRowid);
-
     const wompiIntegritySignature =
       paymentMethod === 'wompi'
         ? computeWompiIntegritySignature(reference, Math.round(total * 100), 'COP')
         : null;
 
     if (paymentMethod === 'wompi' && IS_PRODUCTION && !wompiIntegritySignature) {
-      db.prepare('DELETE FROM orders WHERE id = ?').run(createdRow.id);
       res.status(503).json({
         ok: false,
         error:
@@ -3052,6 +4279,82 @@ export function createAtenntoApp() {
       return;
     }
 
+    // Desglose multi-comercio del Carriel: 1 sub-registro por cada comercio distinto
+    const itemsByMerchant = new Map();
+    for (const item of resolvedItems) {
+      const bucket = itemsByMerchant.get(item.merchantId) || {
+        merchantId: item.merchantId,
+        merchantName: item.merchantName,
+        items: [],
+        subtotal: 0,
+      };
+      bucket.items.push(item);
+      bucket.subtotal += item.lineTotal;
+      itemsByMerchant.set(item.merchantId, bucket);
+    }
+
+    const nowIso = new Date().toISOString();
+    let createdRow = null;
+
+    const createOrderTx = db.transaction(() => {
+      const insertResult = db
+        .prepare(
+          `INSERT INTO orders (
+            reference, customer_name, customer_phone, customer_address, zone,
+            items_json, subtotal, delivery_fee, service_fee, total,
+            payment_method, status, otp_pin, payment_status, idempotency_key,
+            business_id, buyer_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          reference,
+          customerName,
+          customerPhone,
+          customerAddress,
+          zoneLabelSummary,
+          JSON.stringify(resolvedItems),
+          subtotal,
+          deliveryFee,
+          serviceFee,
+          total,
+          paymentMethod,
+          initialStatus,
+          otpPin,
+          initialPaymentStatus,
+          idempotencyKey,
+          primaryBusinessId,
+          buyerId,
+        );
+
+      const newOrderId = Number(insertResult.lastInsertRowid);
+      const insertSplitStmt = db.prepare(
+        `INSERT INTO order_merchant_splits (
+           order_id, order_reference, business_id, merchant_name,
+           items_json, subtotal, status, payment_status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const split of itemsByMerchant.values()) {
+        insertSplitStmt.run(
+          newOrderId,
+          reference,
+          split.merchantId,
+          split.merchantName,
+          JSON.stringify(split.items),
+          split.subtotal,
+          initialStatus,
+          initialPaymentStatus,
+          nowIso,
+          nowIso,
+        );
+      }
+
+      createdRow = db
+        .prepare('SELECT * FROM orders WHERE id = ? LIMIT 1')
+        .get(newOrderId);
+    });
+
+    createOrderTx();
+
     res.status(201).json({
       ok: true,
       order: formatOrderRow(createdRow),
@@ -3059,7 +4362,7 @@ export function createAtenntoApp() {
     });
   });
 
-  // Role-scoped order listing (zero IDOR, strips OTP for couriers)
+  // Role-scoped order listing (zero IDOR, includes multi-merchant splits for owners, strips OTP for couriers)
   app.get('/api/orders', requireAuth, (req, res) => {
     const user = req.user;
     const role = canonicalRole(user.role);
@@ -3072,15 +4375,37 @@ export function createAtenntoApp() {
         .prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 200')
         .all();
     } else if (role === 'owner') {
-      if (!user.merchant_id) {
+      // Buscar comercios propios tanto por users.merchant_id como por ownerId en merchants
+      const ownedIds = new Set();
+      if (user.merchant_id) ownedIds.add(user.merchant_id);
+      const merchantRows = db
+        .prepare('SELECT id, data_json FROM merchants WHERE deleted_at IS NULL')
+        .all();
+      for (const mr of merchantRows) {
+        try {
+          const parsed = JSON.parse(mr.data_json);
+          if (parsed && parsed.ownerId === user.id) {
+            ownedIds.add(mr.id);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const ownedList = Array.from(ownedIds);
+      if (ownedList.length === 0) {
         res.json({ ok: true, orders: [] });
         return;
       }
+      const placeholders = ownedList.map(() => '?').join(', ');
       rows = db
         .prepare(
-          'SELECT * FROM orders WHERE business_id = ? ORDER BY id DESC LIMIT 100',
+          `SELECT DISTINCT o.* FROM orders o
+           LEFT JOIN order_merchant_splits s ON s.order_id = o.id
+           WHERE o.business_id IN (${placeholders})
+              OR s.business_id IN (${placeholders})
+           ORDER BY o.id DESC LIMIT 120`,
         )
-        .all(user.merchant_id);
+        .all(...ownedList, ...ownedList);
       hideOtp = true;
     } else if (role === 'courier') {
       rows = db
@@ -3098,6 +4423,237 @@ export function createAtenntoApp() {
     res.json({
       ok: true,
       orders: rows.map((r) => formatOrderRow(r, { hideOtp })),
+    });
+  });
+
+  // Assign courier atomically to an active order
+  app.post('/api/orders/:reference/assign-courier', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+    if (role !== 'courier' && role !== 'superadmin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Solo un mandadero autorizado o la Torre de Control puede asignar un despacho.',
+      });
+      return;
+    }
+
+    const reference = String(req.params.reference || '').trim();
+    const targetCourierId =
+      role === 'superadmin' && typeof req.body?.courier_id === 'string' && req.body.courier_id.trim()
+        ? req.body.courier_id.trim()
+        : user.id;
+    const targetCourierName =
+      typeof req.body?.courier_name === 'string' && req.body.courier_name.trim()
+        ? req.body.courier_name.trim().slice(0, 120)
+        : user.name || 'Mandadero Aquí Fue';
+
+    const order = db
+      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+      .get(reference);
+    if (!order) {
+      res.status(404).json({ ok: false, error: 'Pedido no encontrado.' });
+      return;
+    }
+    if (order.status === 'entregado' || order.status === 'cancelado') {
+      res.status(400).json({
+        ok: false,
+        error: 'No se puede asignar un mandadero a un pedido ya cerrado o cancelado.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedOrder = null;
+    let conflict = false;
+
+    const assignTx = db.transaction(() => {
+      const result = db
+        .prepare(
+          `UPDATE orders
+           SET courier_id = ?,
+               courier_name = ?,
+               status = 'en_camino',
+               route_stage = COALESCE(route_stage, 'Asignado')
+           WHERE id = ?
+             AND status NOT IN ('entregado', 'cancelado')
+             AND (courier_id IS NULL OR courier_id = ? OR ? = 'superadmin')`,
+        )
+        .run(targetCourierId, targetCourierName, order.id, targetCourierId, role);
+
+      if (result.changes === 0) {
+        conflict = true;
+        return;
+      }
+
+      db.prepare(
+        `UPDATE order_merchant_splits
+         SET status = 'en_camino', updated_at = ?
+         WHERE order_id = ? AND status NOT IN ('entregado', 'cancelado')`,
+      ).run(nowIso, order.id);
+
+      insertServerAuditLog(req, {
+        action: 'ORDER_ASSIGN_COURIER',
+        entityType: 'order',
+        entityId: reference,
+        beforeData: { courier_id: order.courier_id, status: order.status },
+        afterData: { courier_id: targetCourierId, courier_name: targetCourierName, status: 'en_camino' },
+      });
+
+      updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').get(order.id);
+    });
+
+    assignTx();
+
+    if (conflict) {
+      res.status(409).json({
+        ok: false,
+        error: 'Este despacho ya fue tomado por otro mandadero.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      order: formatOrderRow(updatedOrder, { hideOtp: role !== 'superadmin' }),
+    });
+  });
+
+  // Update order operational status / route_stage (cannot bypass OTP to mark entregado)
+  app.patch('/api/orders/:reference/status', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+    const reference = String(req.params.reference || '').trim();
+    const order = db
+      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+      .get(reference);
+    if (!order) {
+      res.status(404).json({ ok: false, error: 'Pedido no encontrado.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const requestedStatus = typeof body.status === 'string' ? body.status.trim().toLowerCase() : '';
+    const requestedStage = typeof body.route_stage === 'string' ? body.route_stage.trim().slice(0, 60) : '';
+    const requestedPaymentStatus =
+      typeof body.payment_status === 'string' ? body.payment_status.trim().toLowerCase() : '';
+
+    if (requestedStatus === 'entregado' && role !== 'superadmin') {
+      res.status(400).json({
+        ok: false,
+        error: 'Para cerrar un pedido como entregado debes validar el PIN OTP en /confirm-delivery.',
+      });
+      return;
+    }
+
+    const allowedStatuses = new Set([
+      'pendiente_despacho',
+      'en_camino',
+      'entregado',
+      'cancelado',
+    ]);
+    const nextStatus =
+      requestedStatus && allowedStatuses.has(requestedStatus)
+        ? requestedStatus
+        : order.status;
+
+    if (role === 'buyer') {
+      res.status(403).json({
+        ok: false,
+        error: 'No tienes permisos para modificar el estado logístico de este pedido.',
+      });
+      return;
+    }
+
+    if (role === 'courier') {
+      if (order.courier_id && order.courier_id !== user.id) {
+        res.status(403).json({
+          ok: false,
+          error: 'Este pedido está asignado a otro mandadero.',
+        });
+        return;
+      }
+      if (nextStatus === 'cancelado') {
+        res.status(403).json({
+          ok: false,
+          error: 'Solo la Torre de Control puede cancelar un pedido.',
+        });
+        return;
+      }
+    }
+
+    if (role === 'owner') {
+      const splitMatch = db
+        .prepare('SELECT id FROM order_merchant_splits WHERE order_id = ? AND business_id = ? LIMIT 1')
+        .get(order.id, user.merchant_id || '');
+      if (order.business_id !== user.merchant_id && !splitMatch) {
+        res.status(403).json({
+          ok: false,
+          error: 'No puedes actualizar pedidos de otro comercio.',
+        });
+        return;
+      }
+    }
+
+    if (order.status === 'entregado' && role !== 'superadmin') {
+      res.status(409).json({
+        ok: false,
+        error: 'El pedido ya fue entregado y no admite cambios posteriores.',
+      });
+      return;
+    }
+
+    const nextPaymentStatus =
+      role === 'superadmin' && requestedPaymentStatus
+        ? requestedPaymentStatus.slice(0, 40)
+        : order.payment_status;
+    const nextRouteStage = requestedStage || order.route_stage || null;
+    const nowIso = new Date().toISOString();
+
+    const updateOrderTx = db.transaction(() => {
+      db.prepare(
+        `UPDATE orders
+         SET status = ?,
+             route_stage = ?,
+             payment_status = ?,
+             courier_id = COALESCE(courier_id, ?)
+         WHERE id = ?`,
+      ).run(
+        nextStatus,
+        nextRouteStage,
+        nextPaymentStatus,
+        role === 'courier' ? user.id : null,
+        order.id,
+      );
+
+      db.prepare(
+        `UPDATE order_merchant_splits
+         SET status = ?, payment_status = ?, updated_at = ?
+         WHERE order_id = ? AND status != 'entregado'`,
+      ).run(nextStatus, nextPaymentStatus, nowIso, order.id);
+
+      insertServerAuditLog(req, {
+        action: 'ORDER_STATUS_UPDATE',
+        entityType: 'order',
+        entityId: reference,
+        beforeData: {
+          status: order.status,
+          route_stage: order.route_stage,
+          payment_status: order.payment_status,
+        },
+        afterData: {
+          status: nextStatus,
+          route_stage: nextRouteStage,
+          payment_status: nextPaymentStatus,
+        },
+      });
+    });
+
+    updateOrderTx();
+    const updated = db.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').get(order.id);
+    res.json({
+      ok: true,
+      order: formatOrderRow(updated, { hideOtp: role !== 'superadmin' }),
     });
   });
 
@@ -3189,20 +4745,920 @@ export function createAtenntoApp() {
       cashCollected = Math.round(providedCash);
     }
 
-    db.prepare(
-      `UPDATE orders
-       SET status = 'entregado',
-           payment_status = 'aprobado',
-           cash_collected = COALESCE(?, cash_collected),
-           courier_id = COALESCE(courier_id, ?)
-       WHERE id = ?`,
-    ).run(cashCollected, user.id, order.id);
+    const nowIso = new Date().toISOString();
+    const confirmTx = db.transaction(() => {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'entregado',
+             route_stage = 'Entregado',
+             payment_status = 'aprobado',
+             cash_collected = COALESCE(?, cash_collected),
+             courier_id = COALESCE(courier_id, ?)
+         WHERE id = ? AND status != 'entregado'`,
+      ).run(cashCollected, user.id, order.id);
+
+      db.prepare(
+        `UPDATE order_merchant_splits
+         SET status = 'entregado', payment_status = 'aprobado', updated_at = ?
+         WHERE order_id = ?`,
+      ).run(nowIso, order.id);
+
+      insertServerAuditLog(req, {
+        action: 'ORDER_CONFIRM_DELIVERY',
+        entityType: 'order',
+        entityId: reference,
+        beforeData: { status: order.status, payment_status: order.payment_status },
+        afterData: { status: 'entregado', payment_status: 'aprobado', cash_collected: cashCollected },
+      });
+    });
+
+    confirmTx();
 
     const updated = db.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').get(order.id);
     res.json({
       ok: true,
       order: formatOrderRow(updated, { hideOtp: true }),
     });
+  });
+
+  // ==================== COURIERS, WALLET & APPOINTMENTS (SQLITE SYNC) ====================
+  function sanitizeCourierForClient(courierObj, walletBalanceCop = null) {
+    if (!courierObj || typeof courierObj !== 'object') return null;
+    const next = { ...courierObj };
+    delete next.password;
+    if (next.payoutAccount && typeof next.payoutAccount === 'object') {
+      next.payoutAccount = maskBankAccountForClient(next.payoutAccount);
+    }
+    if (typeof next.cedula === 'string' && next.cedula.trim()) {
+      next.cedula = maskSensitiveIdentifier(next.cedula);
+    }
+    if (typeof walletBalanceCop === 'number' && Number.isFinite(walletBalanceCop)) {
+      next.creditBalanceCop = walletBalanceCop;
+      next.saldoBilletera = walletBalanceCop;
+    }
+    return scrubEncryptedValuesDeep(next);
+  }
+
+  function encryptCourierSensitiveFields(record, existingRecord = null) {
+    if (!record || typeof record !== 'object') return record;
+    const next = { ...record };
+    delete next.password;
+    if (next.payoutAccount && typeof next.payoutAccount === 'object') {
+      const prevAcc =
+        existingRecord && typeof existingRecord.payoutAccount === 'object'
+          ? existingRecord.payoutAccount
+          : null;
+      next.payoutAccount = {
+        ...next.payoutAccount,
+        accountNumber: preserveOrEncryptField(
+          next.payoutAccount.accountNumber,
+          prevAcc?.accountNumber,
+        ),
+        documentId: preserveOrEncryptField(
+          next.payoutAccount.documentId,
+          prevAcc?.documentId,
+        ),
+        ...(next.payoutAccount.llaveBreB || prevAcc?.llaveBreB
+          ? {
+              llaveBreB: preserveOrEncryptField(
+                next.payoutAccount.llaveBreB || '',
+                prevAcc?.llaveBreB,
+              ),
+            }
+          : {}),
+      };
+    }
+    if (typeof next.cedula === 'string' && next.cedula.trim()) {
+      next.cedula = preserveOrEncryptField(next.cedula, existingRecord?.cedula);
+    }
+    return next;
+  }
+
+  app.get('/api/couriers', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    const walletRows = db.prepare('SELECT courier_id, balance_cop FROM courier_wallets').all();
+    const walletMap = new Map(walletRows.map((w) => [w.courier_id, Number(w.balance_cop || 0)]));
+
+    let rows = [];
+    if (role === 'superadmin') {
+      rows = db.prepare('SELECT * FROM couriers ORDER BY updated_at DESC').all();
+      // Sincronizar usuarios con rol courier que aún no tengan fila en couriers
+      const courierUsers = db
+        .prepare("SELECT id, name, email, phone, status, created_at FROM users WHERE role = 'courier'")
+        .all();
+      const existingIds = new Set(rows.map((r) => r.id));
+      for (const cu of courierUsers) {
+        if (!existingIds.has(cu.id)) {
+          const fallback = {
+            id: cu.id,
+            nombre: cu.name || 'Mandadero ATENNTO',
+            email: cu.email || '',
+            telefono: cu.phone || '',
+            coverageZones: ['urbano_centro'],
+            transportMode: 'moto',
+            status: cu.status === 'activo' ? 'activo' : 'pendiente_aprobacion',
+            inService: false,
+            docsVerified: false,
+            createdAt: cu.created_at,
+          };
+          rows.push({
+            id: cu.id,
+            user_id: cu.id,
+            data_json: JSON.stringify(fallback),
+            status: fallback.status,
+            in_service: 0,
+            updated_at: cu.created_at,
+          });
+        }
+      }
+    } else if (role === 'courier') {
+      rows = db
+        .prepare('SELECT * FROM couriers WHERE id = ? OR user_id = ? LIMIT 1')
+        .all(req.user.id, req.user.id);
+      if (rows.length === 0) {
+        const fallback = {
+          id: req.user.id,
+          nombre: req.user.name || 'Mandadero ATENNTO',
+          email: req.user.email || '',
+          telefono: req.user.phone || '',
+          coverageZones: ['urbano_centro'],
+          transportMode: 'moto',
+          status: req.user.status === 'activo' ? 'activo' : 'pendiente_aprobacion',
+          inService: false,
+          docsVerified: false,
+        };
+        rows = [
+          {
+            id: req.user.id,
+            user_id: req.user.id,
+            data_json: JSON.stringify(fallback),
+            status: fallback.status,
+            in_service: 0,
+            updated_at: new Date().toISOString(),
+          },
+        ];
+      }
+    } else {
+      res.json({ ok: true, couriers: [] });
+      return;
+    }
+
+    const couriers = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.data_json);
+        const payoutRow = db
+          .prepare('SELECT * FROM courier_payout_accounts WHERE user_id = ? LIMIT 1')
+          .get(row.user_id || row.id);
+        if (payoutRow && !parsed.payoutAccount) {
+          parsed.payoutAccount = {
+            bank: payoutRow.bank,
+            accountType: payoutRow.account_type || 'Billetera Digital',
+            accountNumber: payoutRow.account_number_enc,
+            holderName: payoutRow.holder_name,
+            documentId: payoutRow.document_id_enc,
+            ...(payoutRow.llave_bre_b_enc ? { llaveBreB: payoutRow.llave_bre_b_enc } : {}),
+          };
+        }
+        const sanitized = sanitizeCourierForClient(
+          {
+            ...parsed,
+            id: parsed.id || row.id,
+            status: parsed.status || row.status,
+            inService: Boolean(parsed.inService ?? row.in_service),
+          },
+          walletMap.has(row.id) ? walletMap.get(row.id) : null,
+        );
+        if (sanitized) couriers.push(sanitized);
+      } catch {
+        // skip invalid row
+      }
+    }
+
+    res.json({ ok: true, couriers });
+  });
+
+  app.post('/api/couriers', requireAdmin, (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const courierId =
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim().slice(0, 120)
+        : `cour-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const nombre = typeof body.nombre === 'string' ? body.nombre.trim().slice(0, 120) : '';
+    if (!nombre) {
+      res.status(400).json({ ok: false, error: 'El nombre del mandadero es obligatorio.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let savedCourier = null;
+
+    const saveTx = db.transaction(() => {
+      const existingRow = db
+        .prepare('SELECT id, data_json FROM couriers WHERE id = ? LIMIT 1')
+        .get(courierId);
+      let existingObj = null;
+      if (existingRow) {
+        try {
+          existingObj = JSON.parse(existingRow.data_json);
+        } catch {
+          existingObj = null;
+        }
+      }
+
+      const merged = encryptCourierSensitiveFields(
+        {
+          ...(existingObj || {}),
+          ...body,
+          id: courierId,
+          nombre,
+          status: typeof body.status === 'string' ? body.status : existingObj?.status || 'activo',
+          inService: Boolean(body.inService ?? existingObj?.inService ?? false),
+        },
+        existingObj,
+      );
+
+      const userExists = db
+        .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+        .get(courierId);
+
+      db.prepare(
+        `INSERT INTO couriers (id, user_id, data_json, status, in_service, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           data_json = excluded.data_json,
+           status = excluded.status,
+           in_service = excluded.in_service,
+           updated_at = excluded.updated_at`,
+      ).run(
+        courierId,
+        userExists ? courierId : null,
+        JSON.stringify(merged),
+        merged.status,
+        merged.inService ? 1 : 0,
+        nowIso,
+      );
+
+      insertServerAuditLog(req, {
+        action: existingRow ? 'COURIER_UPDATE' : 'COURIER_CREATE',
+        entityType: 'courier',
+        entityId: courierId,
+        beforeData: existingObj ? { status: existingObj.status } : null,
+        afterData: { status: merged.status, nombre: merged.nombre },
+      });
+
+      const walletRow = db
+        .prepare('SELECT balance_cop FROM courier_wallets WHERE courier_id = ? LIMIT 1')
+        .get(courierId);
+      savedCourier = sanitizeCourierForClient(
+        merged,
+        walletRow ? Number(walletRow.balance_cop || 0) : null,
+      );
+    });
+
+    saveTx();
+    res.status(201).json({ ok: true, courier: savedCourier });
+  });
+
+  app.patch('/api/couriers/:id', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    const courierId = String(req.params.id || '').trim();
+    if (!courierId) {
+      res.status(400).json({ ok: false, error: 'ID de mandadero requerido.' });
+      return;
+    }
+
+    if (role !== 'superadmin' && !(role === 'courier' && req.user.id === courierId)) {
+      res.status(403).json({
+        ok: false,
+        error: 'No tienes permisos para actualizar este perfil de mandadero.',
+      });
+      return;
+    }
+
+    const patch = req.body && typeof req.body === 'object' ? req.body : {};
+    const nowIso = new Date().toISOString();
+    let updatedCourier = null;
+
+    const patchTx = db.transaction(() => {
+      const existingRow = db
+        .prepare('SELECT id, user_id, data_json, status, in_service FROM couriers WHERE id = ? LIMIT 1')
+        .get(courierId);
+      let existingObj = null;
+      if (existingRow) {
+        try {
+          existingObj = JSON.parse(existingRow.data_json);
+        } catch {
+          existingObj = null;
+        }
+      } else {
+        const uRow = db
+          .prepare('SELECT id, name, email, phone, status FROM users WHERE id = ? LIMIT 1')
+          .get(courierId);
+        existingObj = {
+          id: courierId,
+          nombre: uRow?.name || patch.nombre || 'Mandadero ATENNTO',
+          email: uRow?.email || patch.email || '',
+          telefono: uRow?.phone || patch.telefono || '',
+          coverageZones: ['urbano_centro'],
+          transportMode: 'moto',
+          status: uRow?.status === 'activo' ? 'activo' : 'pendiente_aprobacion',
+          inService: false,
+          docsVerified: false,
+        };
+      }
+
+      // Mandadero solo puede actualizar sus campos operativos (nunca auto-aprobarse ni alterar saldo/docsVerified)
+      const allowedPatch =
+        role === 'superadmin'
+          ? patch
+          : {
+              ...(patch.inService !== undefined ? { inService: Boolean(patch.inService) } : {}),
+              ...(typeof patch.transportMode === 'string' ? { transportMode: patch.transportMode } : {}),
+              ...(Array.isArray(patch.coverageZones) ? { coverageZones: patch.coverageZones } : {}),
+              ...(typeof patch.lat === 'number' ? { lat: patch.lat } : {}),
+              ...(typeof patch.lng === 'number' ? { lng: patch.lng } : {}),
+              ...(typeof patch.placa === 'string' ? { placa: patch.placa.slice(0, 20) } : {}),
+              ...(Array.isArray(patch.gpsHistory) ? { gpsHistory: patch.gpsHistory.slice(-40) } : {}),
+            };
+
+      const merged = encryptCourierSensitiveFields(
+        {
+          ...existingObj,
+          ...allowedPatch,
+          id: courierId,
+        },
+        existingObj,
+      );
+
+      const userExists = db
+        .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+        .get(courierId);
+
+      db.prepare(
+        `INSERT INTO couriers (id, user_id, data_json, status, in_service, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           data_json = excluded.data_json,
+           status = excluded.status,
+           in_service = excluded.in_service,
+           updated_at = excluded.updated_at`,
+      ).run(
+        courierId,
+        existingRow?.user_id || (userExists ? courierId : null),
+        JSON.stringify(merged),
+        merged.status || 'pendiente_aprobacion',
+        merged.inService ? 1 : 0,
+        nowIso,
+      );
+
+      if (role === 'superadmin' && typeof merged.status === 'string' && userExists) {
+        const userStatus =
+          merged.status === 'activo' || merged.status === 'aprobado'
+            ? 'activo'
+            : merged.status === 'suspendido' || merged.status === 'rechazado'
+              ? 'suspendido'
+              : 'pendiente';
+        db.prepare('UPDATE users SET status = ? WHERE id = ?').run(userStatus, courierId);
+      }
+
+      insertServerAuditLog(req, {
+        action: 'COURIER_PATCH',
+        entityType: 'courier',
+        entityId: courierId,
+        beforeData: {
+          status: existingObj?.status,
+          docsVerified: existingObj?.docsVerified,
+          inService: existingObj?.inService,
+        },
+        afterData: {
+          status: merged.status,
+          docsVerified: merged.docsVerified,
+          inService: merged.inService,
+        },
+      });
+
+      const walletRow = db
+        .prepare('SELECT balance_cop FROM courier_wallets WHERE courier_id = ? LIMIT 1')
+        .get(courierId);
+      updatedCourier = sanitizeCourierForClient(
+        merged,
+        walletRow ? Number(walletRow.balance_cop || 0) : null,
+      );
+    });
+
+    patchTx();
+    res.json({ ok: true, courier: updatedCourier });
+  });
+
+  // Wallet endpoints (GET /api/wallet & GET /api/couriers/:id/wallet & POST /api/wallet/transactions)
+  function handleGetCourierWallet(req, res, targetCourierId) {
+    const role = canonicalRole(req.user.role);
+    if (role !== 'superadmin' && !(role === 'courier' && req.user.id === targetCourierId)) {
+      res.status(403).json({
+        ok: false,
+        error: 'No tienes permisos para consultar esta billetera.',
+      });
+      return;
+    }
+
+    const walletRow = db
+      .prepare('SELECT courier_id, balance_cop, updated_at FROM courier_wallets WHERE courier_id = ? LIMIT 1')
+      .get(targetCourierId);
+    const ledgerRows = db
+      .prepare(
+        'SELECT * FROM courier_wallet_ledger WHERE courier_id = ? ORDER BY id DESC LIMIT 150',
+      )
+      .all(targetCourierId);
+
+    res.json({
+      ok: true,
+      courierId: targetCourierId,
+      balanceCop: walletRow ? Number(walletRow.balance_cop || 0) : 0,
+      updatedAt: walletRow?.updated_at || null,
+      transactions: ledgerRows.map((l) => ({
+        id: String(l.id),
+        courierId: l.courier_id,
+        reference: l.reference,
+        type: l.type,
+        amountCop: Number(l.amount_cop || 0),
+        wompiTransactionId: l.wompi_transaction_id || null,
+        createdAt: l.created_at,
+      })),
+    });
+  }
+
+  app.get('/api/wallet', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    if (role === 'superadmin') {
+      const wallets = db
+        .prepare('SELECT courier_id, balance_cop, updated_at FROM courier_wallets ORDER BY updated_at DESC')
+        .all();
+      const ledgerRows = db
+        .prepare('SELECT * FROM courier_wallet_ledger ORDER BY id DESC LIMIT 200')
+        .all();
+      res.json({
+        ok: true,
+        wallets: wallets.map((w) => ({
+          courierId: w.courier_id,
+          balanceCop: Number(w.balance_cop || 0),
+          updatedAt: w.updated_at,
+        })),
+        transactions: ledgerRows.map((l) => ({
+          id: String(l.id),
+          courierId: l.courier_id,
+          reference: l.reference,
+          type: l.type,
+          amountCop: Number(l.amount_cop || 0),
+          wompiTransactionId: l.wompi_transaction_id || null,
+          createdAt: l.created_at,
+        })),
+      });
+      return;
+    }
+    if (role === 'courier') {
+      handleGetCourierWallet(req, res, req.user.id);
+      return;
+    }
+    res.json({ ok: true, wallets: [], transactions: [] });
+  });
+
+  app.get('/api/couriers/:id/wallet', requireAuth, (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    handleGetCourierWallet(req, res, targetId);
+  });
+
+  app.post('/api/wallet/transactions', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    if (role !== 'superadmin' && role !== 'courier') {
+      res.status(403).json({ ok: false, error: 'No autorizado para registrar movimientos de billetera.' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const targetCourierId =
+      role === 'superadmin' && typeof body.courierId === 'string' && body.courierId.trim()
+        ? body.courierId.trim()
+        : req.user.id;
+    const rawType = typeof body.type === 'string' ? body.type.trim().toLowerCase() : '';
+    const amountCop = Math.round(Number(body.amountCop || 0));
+
+    if (!Number.isFinite(amountCop) || amountCop === 0 || Math.abs(amountCop) > 5000000) {
+      res.status(400).json({ ok: false, error: 'Monto de movimiento inválido.' });
+      return;
+    }
+
+    // Un mandadero solo puede solicitar retiros (débitos negativos) contra saldo disponible
+    if (role === 'courier' && (rawType !== 'retiro' || amountCop > 0)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Los mandaderos solo pueden registrar solicitudes de retiro contra saldo disponible.',
+      });
+      return;
+    }
+
+    const txType = rawType || (amountCop > 0 ? 'ajuste_credito' : 'retiro');
+    const reference =
+      typeof body.reference === 'string' && body.reference.trim()
+        ? body.reference.trim().slice(0, 120)
+        : `AT-WAL-${targetCourierId.slice(0, 16)}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const nowIso = new Date().toISOString();
+
+    let nextBalance = 0;
+    let insufficient = false;
+
+    const walletTx = db.transaction(() => {
+      const current = db
+        .prepare('SELECT balance_cop FROM courier_wallets WHERE courier_id = ? LIMIT 1')
+        .get(targetCourierId);
+      const currentBal = current ? Number(current.balance_cop || 0) : 0;
+      if (amountCop < 0 && currentBal + amountCop < 0) {
+        insufficient = true;
+        return;
+      }
+      const insertLedger = db
+        .prepare(
+          `INSERT OR IGNORE INTO courier_wallet_ledger (
+             courier_id, reference, type, amount_cop, wompi_transaction_id, created_at
+           ) VALUES (?, ?, ?, ?, NULL, ?)`,
+        )
+        .run(targetCourierId, reference, txType, amountCop, nowIso);
+
+      if (insertLedger.changes === 1) {
+        db.prepare(
+          `INSERT INTO courier_wallets (courier_id, balance_cop, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(courier_id) DO UPDATE SET
+             balance_cop = courier_wallets.balance_cop + excluded.balance_cop,
+             updated_at = excluded.updated_at`,
+        ).run(targetCourierId, amountCop, nowIso);
+      }
+      const updated = db
+        .prepare('SELECT balance_cop FROM courier_wallets WHERE courier_id = ? LIMIT 1')
+        .get(targetCourierId);
+      nextBalance = updated ? Number(updated.balance_cop || 0) : currentBal;
+
+      insertServerAuditLog(req, {
+        action: 'WALLET_TRANSACTION',
+        entityType: 'courier_wallet',
+        entityId: targetCourierId,
+        beforeData: { balance_cop: currentBal },
+        afterData: { balance_cop: nextBalance, type: txType, amount_cop: amountCop, reference },
+      });
+    });
+
+    walletTx();
+
+    if (insufficient) {
+      res.status(400).json({ ok: false, error: 'Saldo insuficiente para completar el retiro.' });
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      courierId: targetCourierId,
+      reference,
+      balanceCop: nextBalance,
+    });
+  });
+
+  // Appointments SQLite CRUD (pago_en_local + anticipos Wompi)
+  function formatAppointmentRow(row) {
+    if (!row) return null;
+    let meta = {};
+    try {
+      meta = row.metadata_json ? JSON.parse(row.metadata_json) : {};
+    } catch {
+      meta = {};
+    }
+    return {
+      id: row.id,
+      reference: row.reference || null,
+      businessId: row.business_id,
+      businessName: meta.businessName || '',
+      serviceId: row.service_id,
+      serviceName: row.service_name || '',
+      serviceCategory: meta.serviceCategory || 'Servicios',
+      durationMinutes: Number(meta.durationMinutes || 45),
+      modality: row.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local',
+      date: row.appointment_date || '',
+      startTime: row.start_time || '',
+      endTime: meta.endTime || '',
+      servicePriceCop: Number(row.service_price_cop || 0),
+      travelExtraCop: Number(row.travel_extra_cop || 0),
+      totalCop: Number(row.total_cop || 0),
+      depositCop: Number(row.deposit_cop || 0),
+      paymentMode: row.payment_mode || 'pago_en_local',
+      paymentStatus: row.payment_status || 'pendiente',
+      wompiReference: row.reference || undefined,
+      wompiPaid: row.payment_status === 'pagado',
+      zoneId: row.zone_id || undefined,
+      zoneName: meta.zoneName || undefined,
+      clientAddress: meta.clientAddress || undefined,
+      clientReference: meta.clientReference || undefined,
+      buyerId: row.buyer_id || meta.buyerId || undefined,
+      clientName: row.client_name || '',
+      clientPhone: row.client_phone || '',
+      clientNotes: meta.clientNotes || undefined,
+      status: row.status || 'pendiente_confirmacion',
+      habeasDataAccepted: true,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  app.get('/api/appointments', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+    let rows = [];
+
+    if (role === 'superadmin') {
+      rows = db
+        .prepare('SELECT * FROM appointments ORDER BY created_at DESC LIMIT 250')
+        .all();
+    } else if (role === 'owner') {
+      const ownedIds = new Set();
+      if (user.merchant_id) ownedIds.add(user.merchant_id);
+      const merchantRows = db
+        .prepare('SELECT id, data_json FROM merchants WHERE deleted_at IS NULL')
+        .all();
+      for (const mr of merchantRows) {
+        try {
+          const parsed = JSON.parse(mr.data_json);
+          if (parsed && parsed.ownerId === user.id) ownedIds.add(mr.id);
+        } catch {
+          // ignore
+        }
+      }
+      const list = Array.from(ownedIds);
+      if (list.length === 0) {
+        res.json({ ok: true, appointments: [] });
+        return;
+      }
+      const placeholders = list.map(() => '?').join(', ');
+      rows = db
+        .prepare(
+          `SELECT * FROM appointments WHERE business_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 200`,
+        )
+        .all(...list);
+    } else {
+      const cleanUserPhone = normalizePhone(user.phone || '');
+      const allCandidateRows = db
+        .prepare('SELECT * FROM appointments WHERE buyer_id = ? OR client_phone != "" ORDER BY created_at DESC LIMIT 200')
+        .all(user.id);
+      rows = allCandidateRows.filter(
+        (r) =>
+          r.buyer_id === user.id ||
+          (cleanUserPhone.length >= 7 && phonesMatch(r.client_phone || '', cleanUserPhone)),
+      );
+    }
+
+    res.json({
+      ok: true,
+      appointments: rows.map((r) => formatAppointmentRow(r)),
+    });
+  });
+
+  app.post('/api/appointments', orderRateLimiter, (req, res) => {
+    const authUser = extractAuth(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const businessId = typeof body.businessId === 'string' ? body.businessId.trim() : '';
+    const serviceId = typeof body.serviceId === 'string' ? body.serviceId.trim() : '';
+    const clientName = typeof body.clientName === 'string' ? body.clientName.trim().slice(0, 120) : '';
+    const clientPhone = typeof body.clientPhone === 'string' ? body.clientPhone.trim().slice(0, 32) : '';
+    const appointmentDate = typeof body.date === 'string' ? body.date.trim().slice(0, 20) : '';
+    const startTime = typeof body.startTime === 'string' ? body.startTime.trim().slice(0, 10) : '';
+    const modality = body.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local';
+    const paymentMode =
+      body.paymentMode === 'anticipo_wompi' || body.paymentMode === 'pago_total_wompi'
+        ? body.paymentMode
+        : 'pago_en_local';
+
+    if (!businessId || !serviceId || clientName.length < 2 || normalizePhone(clientPhone).length < 7) {
+      res.status(400).json({
+        ok: false,
+        error: 'Completa comercio, servicio, nombre y WhatsApp para agendar la cita.',
+      });
+      return;
+    }
+
+    const merchantRow = db
+      .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
+      .get(businessId);
+    if (!merchantRow) {
+      res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
+      return;
+    }
+
+    let merchantObj = {};
+    try {
+      merchantObj = JSON.parse(merchantRow.data_json);
+    } catch {
+      merchantObj = {};
+    }
+    const catalog = Array.isArray(merchantObj.catalog) ? merchantObj.catalog : [];
+    const serviceObj = catalog.find(
+      (c) => c && (String(c.id || '') === serviceId || String(c.nombre || '') === serviceId),
+    );
+    const servicePriceCop = serviceObj
+      ? parseCopPrice(serviceObj.precio)
+      : Math.max(0, Math.round(Number(body.servicePriceCop || 0)));
+
+    let travelExtraCop = 0;
+    let resolvedZone = null;
+    if (modality === 'a_domicilio') {
+      resolvedZone = resolveCanonicalBookingHomeZone(body.zoneId || 'urbano');
+      const customOverride = merchantObj.bookingConfig?.customZoneExtras?.[resolvedZone.id];
+      const baseZoneFee =
+        typeof customOverride === 'number' && Number.isFinite(customOverride) && customOverride >= 0
+          ? Math.min(500000, Math.round(customOverride))
+          : resolvedZone.extraCop;
+      const serviceHomeFee = Math.max(
+        0,
+        Math.min(500000, Math.round(Number(serviceObj?.homeServiceExtraCop || 0))),
+      );
+      travelExtraCop = baseZoneFee + serviceHomeFee;
+    }
+
+    const totalCop = servicePriceCop + travelExtraCop;
+    const depositCop =
+      paymentMode === 'pago_en_local'
+        ? 0
+        : Math.max(0, Math.min(totalCop, Math.round(Number(body.depositCop || 0))));
+    const appointmentId =
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim().slice(0, 120)
+        : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const reference =
+      typeof body.wompiReference === 'string' && body.wompiReference.trim()
+        ? body.wompiReference.trim().slice(0, 120)
+        : `ATN-LOCAL-${businessId.slice(0, 16)}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const nowIso = new Date().toISOString();
+    const metadata = {
+      businessName: merchantObj.nombre || body.businessName || businessId,
+      serviceCategory: body.serviceCategory || serviceObj?.categoria || 'Servicios',
+      durationMinutes: Number(body.durationMinutes || serviceObj?.durationMinutes || 45),
+      endTime: typeof body.endTime === 'string' ? body.endTime.trim().slice(0, 10) : '',
+      zoneName: resolvedZone?.name || body.zoneName || undefined,
+      clientAddress: typeof body.clientAddress === 'string' ? body.clientAddress.trim().slice(0, 240) : undefined,
+      clientReference: typeof body.clientReference === 'string' ? body.clientReference.trim().slice(0, 200) : undefined,
+      clientNotes: typeof body.clientNotes === 'string' ? body.clientNotes.trim().slice(0, 400) : undefined,
+      buyerId: authUser?.id || body.buyerId || undefined,
+    };
+
+    let createdRow = null;
+    let slotTaken = false;
+
+    const createAptTx = db.transaction(() => {
+      if (appointmentDate && startTime) {
+        const conflicting = db
+          .prepare(
+            `SELECT id FROM appointments
+             WHERE business_id = ? AND appointment_date = ? AND start_time = ?
+               AND status NOT IN ('cancelada', 'no_show') AND id != ?
+             LIMIT 1`,
+          )
+          .get(businessId, appointmentDate, startTime, appointmentId);
+        if (conflicting) {
+          slotTaken = true;
+          return;
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO appointments (
+           id, reference, business_id, service_id, service_name, modality, zone_id,
+           client_name, client_phone, appointment_date, start_time,
+           service_price_cop, travel_extra_cop, total_cop, deposit_cop,
+           payment_mode, payment_status, status, buyer_id, metadata_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendiente', 'pendiente_confirmacion', ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           appointment_date = excluded.appointment_date,
+           start_time = excluded.start_time,
+           metadata_json = excluded.metadata_json,
+           updated_at = excluded.updated_at`,
+      ).run(
+        appointmentId,
+        reference,
+        businessId,
+        serviceId,
+        String(serviceObj?.nombre || body.serviceName || serviceId).slice(0, 140),
+        modality,
+        resolvedZone?.id || null,
+        clientName,
+        clientPhone,
+        appointmentDate,
+        startTime,
+        servicePriceCop,
+        travelExtraCop,
+        totalCop,
+        depositCop,
+        paymentMode,
+        authUser?.id || null,
+        JSON.stringify(metadata),
+        nowIso,
+        nowIso,
+      );
+
+      createdRow = db
+        .prepare('SELECT * FROM appointments WHERE id = ? LIMIT 1')
+        .get(appointmentId);
+    });
+
+    createAptTx();
+
+    if (slotTaken) {
+      res.status(409).json({
+        ok: false,
+        error: 'Ese horario acaba de ser reservado por otro cliente. Selecciona otro turno disponible.',
+      });
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      appointment: formatAppointmentRow(createdRow),
+    });
+  });
+
+  app.patch('/api/appointments/:id', requireAuth, (req, res) => {
+    const user = req.user;
+    const role = canonicalRole(user.role);
+    const appointmentId = String(req.params.id || '').trim();
+    const existing = db
+      .prepare('SELECT * FROM appointments WHERE id = ? LIMIT 1')
+      .get(appointmentId);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Cita no encontrada.' });
+      return;
+    }
+
+    const allowedStatuses = new Set([
+      'pendiente_confirmacion',
+      'confirmada',
+      'en_atencion',
+      'completada',
+      'cancelada',
+      'no_show',
+      'reprogramada',
+    ]);
+    const nextStatus =
+      typeof req.body?.status === 'string' && allowedStatuses.has(req.body.status.trim())
+        ? req.body.status.trim()
+        : existing.status;
+
+    if (role === 'buyer') {
+      const isOwnerOfApt =
+        existing.buyer_id === user.id || phonesMatch(existing.client_phone || '', user.phone || '');
+      if (!isOwnerOfApt || nextStatus !== 'cancelada') {
+        res.status(403).json({
+          ok: false,
+          error: 'Solo puedes cancelar tus propias citas.',
+        });
+        return;
+      }
+    } else if (role === 'owner') {
+      const merchantRow = db
+        .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
+        .get(existing.business_id);
+      let mObj = {};
+      try {
+        mObj = merchantRow ? JSON.parse(merchantRow.data_json) : {};
+      } catch {
+        mObj = {};
+      }
+      if (user.merchant_id !== existing.business_id && mObj.ownerId !== user.id) {
+        res.status(403).json({
+          ok: false,
+          error: 'No tienes permisos sobre las citas de otro comercio.',
+        });
+        return;
+      }
+    } else if (role !== 'superadmin') {
+      res.status(403).json({ ok: false, error: 'No autorizado para actualizar citas.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updateAptTx = db.transaction(() => {
+      db.prepare(
+        'UPDATE appointments SET status = ?, updated_at = ? WHERE id = ?',
+      ).run(nextStatus, nowIso, appointmentId);
+
+      insertServerAuditLog(req, {
+        action: 'APPOINTMENT_STATUS_UPDATE',
+        entityType: 'appointment',
+        entityId: appointmentId,
+        beforeData: { status: existing.status },
+        afterData: { status: nextStatus },
+      });
+    });
+    updateAptTx();
+
+    const updated = db
+      .prepare('SELECT * FROM appointments WHERE id = ? LIMIT 1')
+      .get(appointmentId);
+    res.json({ ok: true, appointment: formatAppointmentRow(updated) });
   });
 
   // Wompi integrity signature generator for server-registered orders
@@ -3276,7 +5732,7 @@ export function createAtenntoApp() {
         return;
       }
       const merchantRow = db
-        .prepare('SELECT id, data_json FROM merchants WHERE id = ? LIMIT 1')
+        .prepare('SELECT id, data_json FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
         .get(entityId);
       if (!merchantRow) {
         res.status(404).json({ ok: false, error: 'Comercio no encontrado en el servidor.' });
@@ -3352,7 +5808,7 @@ export function createAtenntoApp() {
         return;
       }
       const merchantRow = db
-        .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
+        .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
         .get(entityId);
       if (!merchantRow) {
         res.status(404).json({ ok: false, error: 'Comercio no encontrado.' });
@@ -3540,7 +5996,7 @@ export function createAtenntoApp() {
     });
   });
 
-  // Wompi server-to-server webhook with SHA-256 checksum verification (Orders + Payment Intents)
+  // Wompi server-to-server webhook with SHA-256 checksum verification, db.transaction(), and strict idempotency
   app.post('/api/wompi/webhook', (req, res) => {
     const eventBody = req.body || {};
     const headerChecksum = req.headers['x-event-checksum'];
@@ -3564,78 +6020,120 @@ export function createAtenntoApp() {
     const txId = String(tx.id || '').trim();
     const txStatus = String(tx.status || '').toUpperCase();
     const txAmountInCents = Number(tx.amount_in_cents || 0);
+    const idempotencyKey = txId
+      ? `wompi:${txId}:${txStatus}`
+      : `wompi-ref:${reference}:${txStatus}:${txAmountInCents}`;
 
-    // 1. Verificar si corresponde a una orden Carriel en `orders`
-    const order = db
-      .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
-      .get(reference);
+    const nowIso = new Date().toISOString();
+    let httpStatus = 200;
+    let responsePayload = { ok: true };
 
-    if (order) {
-      const expectedAmountInCents = Math.round(Number(order.total) * 100);
-      if (txStatus === 'APPROVED' && txAmountInCents !== expectedAmountInCents) {
-        db.prepare(
-          `UPDATE orders SET payment_status = 'monto_discrepante', wompi_transaction_id = ? WHERE id = ?`,
-        ).run(txId || null, order.id);
-        res.status(409).json({
-          ok: false,
-          error: 'El monto pagado en Wompi no coincide con el total autorizado en el servidor.',
-        });
+    const processWebhookTx = db.transaction(() => {
+      // Idempotencia estricta a nivel de tabla UNIQUE (wompi_processed_events)
+      const existingEvent = db
+        .prepare('SELECT id, flow_kind FROM wompi_processed_events WHERE idempotency_key = ? LIMIT 1')
+        .get(idempotencyKey);
+      if (existingEvent) {
+        responsePayload = {
+          ok: true,
+          idempotentReplay: true,
+          kind: existingEvent.flow_kind,
+          reference,
+          status: txStatus,
+        };
         return;
       }
 
-      let nextPaymentStatus = order.payment_status;
-      let nextOrderStatus = order.status;
-      if (txStatus === 'APPROVED') {
-        nextPaymentStatus = 'aprobado';
-      } else if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
-        nextPaymentStatus = 'rechazado';
-        if (order.status === 'pendiente_despacho') {
-          nextOrderStatus = 'cancelado';
+      // 1. Verificar si corresponde a una orden Carriel en `orders`
+      const order = db
+        .prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1')
+        .get(reference);
+
+      if (order) {
+        const expectedAmountInCents = Math.round(Number(order.total) * 100);
+        if (txStatus === 'APPROVED' && txAmountInCents !== expectedAmountInCents) {
+          db.prepare(
+            `UPDATE orders
+             SET payment_status = 'monto_discrepante', wompi_transaction_id = ?
+             WHERE id = ? AND status != 'entregado'`,
+          ).run(txId || null, order.id);
+          db.prepare(
+            `UPDATE order_merchant_splits
+             SET payment_status = 'monto_discrepante', updated_at = ?
+             WHERE order_id = ? AND status != 'entregado'`,
+          ).run(nowIso, order.id);
+          httpStatus = 409;
+          responsePayload = {
+            ok: false,
+            error: 'El monto pagado en Wompi no coincide con el total autorizado en el servidor.',
+          };
+          return;
         }
+
+        let nextPaymentStatus = order.payment_status;
+        let nextOrderStatus = order.status;
+        if (txStatus === 'APPROVED') {
+          nextPaymentStatus = 'aprobado';
+        } else if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
+          nextPaymentStatus = 'rechazado';
+          if (order.status === 'pendiente_despacho') {
+            nextOrderStatus = 'cancelado';
+          }
+        }
+
+        // Guarda estricta: nunca sobrescribir un pedido ya entregado
+        db.prepare(
+          `UPDATE orders
+           SET payment_status = ?, status = ?, wompi_transaction_id = ?
+           WHERE id = ? AND status != 'entregado'`,
+        ).run(nextPaymentStatus, nextOrderStatus, txId || order.wompi_transaction_id, order.id);
+
+        db.prepare(
+          `UPDATE order_merchant_splits
+           SET payment_status = ?, status = ?, updated_at = ?
+           WHERE order_id = ? AND status != 'entregado'`,
+        ).run(nextPaymentStatus, nextOrderStatus, nowIso, order.id);
+
+        db.prepare(
+          `INSERT OR IGNORE INTO wompi_processed_events (
+             wompi_transaction_id, idempotency_key, reference, event_status, flow_kind, processed_at_utc
+           ) VALUES (?, ?, ?, ?, 'order', ?)`,
+        ).run(txId || reference, idempotencyKey, reference, txStatus, nowIso);
+
+        responsePayload = { ok: true, kind: 'order', reference, payment_status: nextPaymentStatus };
+        return;
       }
 
-      db.prepare(
-        `UPDATE orders
-         SET payment_status = ?, status = ?, wompi_transaction_id = ?
-         WHERE id = ?`,
-      ).run(nextPaymentStatus, nextOrderStatus, txId || order.wompi_transaction_id, order.id);
+      // 2. Verificar si corresponde a un Payment Intent (Plan, Auditoría, Recarga o Cita)
+      const intent = db
+        .prepare('SELECT * FROM payment_intents WHERE reference = ? LIMIT 1')
+        .get(reference);
 
-      res.json({ ok: true, kind: 'order', reference, payment_status: nextPaymentStatus });
-      return;
-    }
+      if (!intent) {
+        responsePayload = {
+          ok: true,
+          ignored: true,
+          reason: 'Referencia no asociada a una orden ni intención de pago registrada.',
+        };
+        return;
+      }
 
-    // 2. Verificar si corresponde a un Payment Intent (Plan, Auditoría, Recarga o Cita)
-    const intent = db
-      .prepare('SELECT * FROM payment_intents WHERE reference = ? LIMIT 1')
-      .get(reference);
+      const expectedIntentCents = Math.round(Number(intent.amount_cop) * 100);
+      if (txStatus === 'APPROVED' && txAmountInCents !== expectedIntentCents) {
+        db.prepare(
+          `UPDATE payment_intents
+           SET status = 'monto_discrepante', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND status != 'aprobado'`,
+        ).run(txId || null, intent.id);
+        httpStatus = 409;
+        responsePayload = {
+          ok: false,
+          error: 'El monto pagado en Wompi no coincide con el monto oficial de la intención de pago.',
+        };
+        return;
+      }
 
-    if (!intent) {
-      res.status(200).json({
-        ok: true,
-        ignored: true,
-        reason: 'Referencia no asociada a una orden ni intención de pago registrada.',
-      });
-      return;
-    }
-
-    const expectedIntentCents = Math.round(Number(intent.amount_cop) * 100);
-    if (txStatus === 'APPROVED' && txAmountInCents !== expectedIntentCents) {
-      db.prepare(
-        `UPDATE payment_intents
-         SET status = 'monto_discrepante', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`,
-      ).run(txId || null, intent.id);
-      res.status(409).json({
-        ok: false,
-        error: 'El monto pagado en Wompi no coincide con el monto oficial de la intención de pago.',
-      });
-      return;
-    }
-
-    if (txStatus === 'APPROVED') {
-      let alreadyApplied = false;
-      const applyIntentApproval = db.transaction(() => {
-        // Actualización atómica condicional para garantizar idempotencia estricta ante webhooks duplicados
+      if (txStatus === 'APPROVED') {
         const intentUpdate = db
           .prepare(
             `UPDATE payment_intents
@@ -3644,136 +6142,140 @@ export function createAtenntoApp() {
           )
           .run(txId || intent.wompi_transaction_id, intent.id);
 
-        if (intentUpdate.changes === 0) {
-          alreadyApplied = true;
-          return;
-        }
-
-        const nowIso = new Date().toISOString();
-        let intentMeta = {};
-        try {
-          intentMeta = intent.metadata_json ? JSON.parse(intent.metadata_json) : {};
-        } catch {
-          intentMeta = {};
-        }
-
-        if (
-          intent.flow_type === 'membresia_comercio' ||
-          intent.flow_type === 'auditoria_whatsapp'
-        ) {
-          const merchantRow = db
-            .prepare('SELECT id, data_json, status FROM merchants WHERE id = ? LIMIT 1')
-            .get(intent.entity_id);
-          if (merchantRow) {
-            let merchantObj = {};
-            try {
-              merchantObj = JSON.parse(merchantRow.data_json);
-            } catch {
-              merchantObj = {};
-            }
-            const offer = intent.offer_id
-              ? AUTHORITATIVE_WOMPI_OFFERS[intent.offer_id]
-              : null;
-            if (intent.flow_type === 'membresia_comercio' && offer?.planTarget) {
-              merchantObj.plan = offer.planTarget;
-              merchantObj.planSinAsignar = false;
-              merchantObj.planValidUntil = Date.now() + PLAN_DURATION_MS;
-            } else if (intent.flow_type === 'auditoria_whatsapp') {
-              merchantObj.whatsappAuditContracted = {
-                active: true,
-                dateTs: Date.now(),
-                transactionId: txId || reference,
-              };
-            }
-            db.prepare(
-              `UPDATE merchants SET data_json = ?, updated_at = ? WHERE id = ?`,
-            ).run(JSON.stringify(merchantObj), nowIso, merchantRow.id);
+        const alreadyApplied = intentUpdate.changes === 0;
+        if (!alreadyApplied) {
+          let intentMeta = {};
+          try {
+            intentMeta = intent.metadata_json ? JSON.parse(intent.metadata_json) : {};
+          } catch {
+            intentMeta = {};
           }
-        } else if (intent.flow_type === 'recarga_mandadero') {
-          const courierId = String(intentMeta.courierId || intent.entity_id || '').trim();
-          const creditAmount = Math.max(0, Math.round(Number(intent.amount_cop) || 0));
-          if (courierId && creditAmount > 0) {
-            // Doble idempotencia: índice UNIQUE en reference sobre courier_wallet_ledger
-            const ledgerInsert = db
+
+          if (
+            intent.flow_type === 'membresia_comercio' ||
+            intent.flow_type === 'auditoria_whatsapp'
+          ) {
+            const merchantRow = db
               .prepare(
-                `INSERT OR IGNORE INTO courier_wallet_ledger (
-                   courier_id, reference, type, amount_cop, wompi_transaction_id, created_at
-                 ) VALUES (?, ?, 'recarga_wompi', ?, ?, ?)`,
+                'SELECT id, data_json, status FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1',
               )
-              .run(courierId, reference, creditAmount, txId || null, nowIso);
-
-            if (ledgerInsert.changes === 1) {
+              .get(intent.entity_id);
+            if (merchantRow) {
+              let merchantObj = {};
+              try {
+                merchantObj = JSON.parse(merchantRow.data_json);
+              } catch {
+                merchantObj = {};
+              }
+              const offer = intent.offer_id
+                ? AUTHORITATIVE_WOMPI_OFFERS[intent.offer_id]
+                : null;
+              if (intent.flow_type === 'membresia_comercio' && offer?.planTarget) {
+                merchantObj.plan = offer.planTarget;
+                merchantObj.planSinAsignar = false;
+                merchantObj.planValidUntil = Date.now() + PLAN_DURATION_MS;
+              } else if (intent.flow_type === 'auditoria_whatsapp') {
+                merchantObj.whatsappAuditContracted = {
+                  active: true,
+                  dateTs: Date.now(),
+                  transactionId: txId || reference,
+                };
+              }
               db.prepare(
-                `INSERT INTO courier_wallets (courier_id, balance_cop, updated_at)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT(courier_id) DO UPDATE SET
-                   balance_cop = courier_wallets.balance_cop + excluded.balance_cop,
-                   updated_at = excluded.updated_at`,
-              ).run(courierId, creditAmount, nowIso);
+                `UPDATE merchants
+                 SET data_json = ?, version = version + 1, updated_at = ?
+                 WHERE id = ? AND deleted_at IS NULL`,
+              ).run(JSON.stringify(merchantObj), nowIso, merchantRow.id);
+            }
+          } else if (intent.flow_type === 'recarga_mandadero') {
+            const courierId = String(intentMeta.courierId || intent.entity_id || '').trim();
+            const creditAmount = Math.max(0, Math.round(Number(intent.amount_cop) || 0));
+            if (courierId && creditAmount > 0) {
+              const ledgerInsert = db
+                .prepare(
+                  `INSERT OR IGNORE INTO courier_wallet_ledger (
+                     courier_id, reference, type, amount_cop, wompi_transaction_id, created_at
+                   ) VALUES (?, ?, 'recarga_wompi', ?, ?, ?)`,
+                )
+                .run(courierId, reference, creditAmount, txId || null, nowIso);
+
+              if (ledgerInsert.changes === 1) {
+                db.prepare(
+                  `INSERT INTO courier_wallets (courier_id, balance_cop, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(courier_id) DO UPDATE SET
+                     balance_cop = courier_wallets.balance_cop + excluded.balance_cop,
+                     updated_at = excluded.updated_at`,
+                ).run(courierId, creditAmount, nowIso);
+              }
+            }
+          } else if (intent.flow_type === 'anticipo_cita') {
+            const updatedApt = db
+              .prepare(
+                `UPDATE appointments
+                 SET payment_status = 'pagado',
+                     status = 'confirmada',
+                     wompi_transaction_id = ?,
+                     updated_at = ?
+                 WHERE reference = ?`,
+              )
+              .run(txId || null, nowIso, reference);
+
+            if (updatedApt.changes === 0) {
+              const fallbackAptId =
+                typeof intentMeta.appointmentId === 'string' && intentMeta.appointmentId.trim()
+                  ? intentMeta.appointmentId.trim()
+                  : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+              db.prepare(
+                `INSERT OR IGNORE INTO appointments (
+                   id, reference, business_id, service_id, service_name, modality, zone_id,
+                   client_name, client_phone, appointment_date, start_time,
+                   service_price_cop, travel_extra_cop, total_cop, deposit_cop,
+                   payment_mode, payment_status, status, wompi_transaction_id, metadata_json, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pagado', 'confirmada', ?, ?, ?, ?)`,
+              ).run(
+                fallbackAptId,
+                reference,
+                intent.entity_id,
+                String(intentMeta.serviceId || ''),
+                String(intentMeta.serviceName || ''),
+                intentMeta.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local',
+                intentMeta.zoneId || null,
+                String(intentMeta.clientName || ''),
+                String(intentMeta.clientPhone || ''),
+                String(intentMeta.appointmentDate || ''),
+                String(intentMeta.startTime || ''),
+                Number(intentMeta.servicePriceCop || 0),
+                Number(intentMeta.travelExtraCop || 0),
+                Number(intentMeta.totalCop || intent.amount_cop || 0),
+                Number(intent.amount_cop || 0),
+                String(intentMeta.paymentMode || 'anticipo_wompi'),
+                txId || null,
+                intent.metadata_json || '{}',
+                nowIso,
+                nowIso,
+              );
             }
           }
-        } else if (intent.flow_type === 'anticipo_cita') {
-          const updatedApt = db
-            .prepare(
-              `UPDATE appointments
-               SET payment_status = 'pagado',
-                   status = 'confirmada',
-                   wompi_transaction_id = ?,
-                   updated_at = ?
-               WHERE reference = ?`,
-            )
-            .run(txId || null, nowIso, reference);
-
-          if (updatedApt.changes === 0) {
-            const fallbackAptId =
-              typeof intentMeta.appointmentId === 'string' && intentMeta.appointmentId.trim()
-                ? intentMeta.appointmentId.trim()
-                : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-            db.prepare(
-              `INSERT OR IGNORE INTO appointments (
-                 id, reference, business_id, service_id, service_name, modality, zone_id,
-                 client_name, client_phone, appointment_date, start_time,
-                 service_price_cop, travel_extra_cop, total_cop, deposit_cop,
-                 payment_mode, payment_status, status, wompi_transaction_id, metadata_json, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pagado', 'confirmada', ?, ?, ?, ?)`,
-            ).run(
-              fallbackAptId,
-              reference,
-              intent.entity_id,
-              String(intentMeta.serviceId || ''),
-              String(intentMeta.serviceName || ''),
-              intentMeta.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local',
-              intentMeta.zoneId || null,
-              String(intentMeta.clientName || ''),
-              String(intentMeta.clientPhone || ''),
-              String(intentMeta.appointmentDate || ''),
-              String(intentMeta.startTime || ''),
-              Number(intentMeta.servicePriceCop || 0),
-              Number(intentMeta.travelExtraCop || 0),
-              Number(intentMeta.totalCop || intent.amount_cop || 0),
-              Number(intent.amount_cop || 0),
-              String(intentMeta.paymentMode || 'anticipo_wompi'),
-              txId || null,
-              intent.metadata_json || '{}',
-              nowIso,
-              nowIso,
-            );
-          }
         }
-      });
-      applyIntentApproval();
-      res.json({
-        ok: true,
-        kind: 'payment_intent',
-        reference,
-        status: 'aprobado',
-        idempotentReplay: alreadyApplied,
-      });
-      return;
-    }
 
-    if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
-      const rejectIntentTx = db.transaction(() => {
+        db.prepare(
+          `INSERT OR IGNORE INTO wompi_processed_events (
+             wompi_transaction_id, idempotency_key, reference, event_status, flow_kind, processed_at_utc
+           ) VALUES (?, ?, ?, ?, 'payment_intent', ?)`,
+        ).run(txId || reference, idempotencyKey, reference, txStatus, nowIso);
+
+        responsePayload = {
+          ok: true,
+          kind: 'payment_intent',
+          reference,
+          status: 'aprobado',
+          idempotentReplay: alreadyApplied,
+        };
+        return;
+      }
+
+      if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
         db.prepare(
           `UPDATE payment_intents
            SET status = 'rechazado', wompi_transaction_id = ?, updated_at = CURRENT_TIMESTAMP
@@ -3785,15 +6287,24 @@ export function createAtenntoApp() {
             `UPDATE appointments
              SET payment_status = 'rechazado', updated_at = ?
              WHERE reference = ? AND payment_status != 'pagado'`,
-          ).run(new Date().toISOString(), reference);
+          ).run(nowIso, reference);
         }
-      });
-      rejectIntentTx();
-      res.json({ ok: true, kind: 'payment_intent', reference, status: 'rechazado' });
-      return;
-    }
 
-    res.json({ ok: true, kind: 'payment_intent', reference, status: intent.status });
+        db.prepare(
+          `INSERT OR IGNORE INTO wompi_processed_events (
+             wompi_transaction_id, idempotency_key, reference, event_status, flow_kind, processed_at_utc
+           ) VALUES (?, ?, ?, ?, 'payment_intent', ?)`,
+        ).run(txId || reference, idempotencyKey, reference, txStatus, nowIso);
+
+        responsePayload = { ok: true, kind: 'payment_intent', reference, status: 'rechazado' };
+        return;
+      }
+
+      responsePayload = { ok: true, kind: 'payment_intent', reference, status: intent.status };
+    });
+
+    processWebhookTx();
+    res.status(httpStatus).json(responsePayload);
   });
 
   // ==================== COCO AI (GEMINI + SQLITE CONTEXT) ====================
@@ -4070,6 +6581,36 @@ export function attachStaticProductionServing(app) {
   });
 }
 
+export function registerGracefulSqliteShutdown(db, server = null) {
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[ATENNTO] Señal ${signal} recibida: ejecutando wal_checkpoint(TRUNCATE) y cerrando SQLite...`);
+    const finish = () => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch (err) {
+        console.error('[ATENNTO] Error en wal_checkpoint(TRUNCATE):', err);
+      }
+      try {
+        db.close();
+      } catch (err) {
+        console.error('[ATENNTO] Error al cerrar SQLite:', err);
+      }
+      process.exit(0);
+    };
+    if (server && typeof server.close === 'function') {
+      server.close(() => finish());
+      setTimeout(() => finish(), 4000).unref();
+    } else {
+      finish();
+    }
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+}
+
 // Start standalone server when executed directly via `node server/index.js` or PM2
 const isDirectRun =
   process.argv[1] &&
@@ -4077,10 +6618,11 @@ const isDirectRun =
 
 if (isDirectRun) {
   const PORT = Number(process.env.PORT) || 3001;
-  const { app } = createAtenntoApp();
+  const { app, db } = createAtenntoApp();
   attachStaticProductionServing(app);
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ATENNTO production server listening on http://0.0.0.0:${PORT}`);
   });
+  registerGracefulSqliteShutdown(db, server);
 }

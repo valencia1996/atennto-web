@@ -668,6 +668,7 @@ export interface BusinessRecord {
   walletBalance?: number;
   erp?: ErpData;
   featuredInCarousel?: boolean;
+  version?: number;
   createdAt?: string;
   updatedAt?: string;
 }

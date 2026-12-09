@@ -1,21 +1,24 @@
 import type { WalletLedgerEntry, WalletLedgerEntryType } from './types';
 
-const WALLET_LEDGER_STORAGE_KEY = 'atennto_wallet_ledger_v1';
+const LEGACY_WALLET_LEDGER_STORAGE_KEY = 'atennto_wallet_ledger_v1';
+
+// In-memory runtime ledger buffer; authoritative financial balances persist in SQLite on the server.
+let memoryWalletLedger: WalletLedgerEntry[] = [];
+
+if (typeof window !== 'undefined') {
+  try {
+    window.localStorage.removeItem(LEGACY_WALLET_LEDGER_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors safely
+  }
+}
 
 /**
- * Append-only Wallet Ledger Service.
- * Prevents balance tampering by deriving operational balances strictly from confirmed entries.
+ * Append-only in-memory Wallet Ledger Service.
+ * Prevents local browser storage of financial data; confirmed server balances remain authoritative.
  */
 export function readWalletLedger(): readonly WalletLedgerEntry[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(WALLET_LEDGER_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as WalletLedgerEntry[]) : [];
-  } catch {
-    return [];
-  }
+  return memoryWalletLedger;
 }
 
 export function appendWalletLedgerEntry(input: {
@@ -41,16 +44,7 @@ export function appendWalletLedgerEntry(input: {
     createdAtIso: new Date().toISOString(),
   });
 
-  if (typeof window !== 'undefined') {
-    try {
-      const existing = readWalletLedger();
-      const next = [entry, ...existing].slice(0, 1000);
-      window.localStorage.setItem(WALLET_LEDGER_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors safely
-    }
-  }
-
+  memoryWalletLedger = [entry, ...memoryWalletLedger].slice(0, 1000);
   return entry;
 }
 

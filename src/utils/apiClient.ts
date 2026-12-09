@@ -1,4 +1,8 @@
-import type { BusinessRecord } from '../data/directory';
+import type {
+  AppointmentRecord,
+  BusinessRecord,
+  CourierRecord,
+} from '../data/directory';
 import type { SiteMediaSettings } from './siteSettings';
 
 export interface ServerUser {
@@ -272,8 +276,22 @@ export async function apiCreateMerchant(
 
 export async function apiUpdateMerchant(
   merchant: BusinessRecord,
-): Promise<{ ok: boolean; merchant?: BusinessRecord; error?: string }> {
-  const res = await apiRequest<{ ok: boolean; merchant: BusinessRecord }>(
+): Promise<{
+  ok: boolean;
+  merchant?: BusinessRecord;
+  conflict?: boolean;
+  currentVersion?: number;
+  currentMerchant?: BusinessRecord;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    merchant?: BusinessRecord;
+    conflict?: boolean;
+    currentVersion?: number;
+    currentMerchant?: BusinessRecord;
+    error?: string;
+  }>(
     `/api/merchants/${encodeURIComponent(merchant.id)}`,
     {
       method: 'PUT',
@@ -283,7 +301,49 @@ export async function apiUpdateMerchant(
   return {
     ok: Boolean(res.ok && res.data?.ok),
     merchant: res.data?.merchant,
-    error: res.error,
+    conflict: Boolean(res.status === 409 || res.data?.conflict),
+    currentVersion: res.data?.currentVersion,
+    currentMerchant: res.data?.currentMerchant,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiBatchUpdateMerchants(
+  updates: Array<{
+    id: string;
+    version?: number;
+    patch: Partial<BusinessRecord>;
+  }>,
+  action?: string,
+): Promise<{
+  ok: boolean;
+  updatedCount?: number;
+  merchants?: BusinessRecord[];
+  conflict?: boolean;
+  conflictId?: string;
+  currentVersion?: number;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    updatedCount?: number;
+    merchants?: BusinessRecord[];
+    conflict?: boolean;
+    conflictId?: string;
+    currentVersion?: number;
+    error?: string;
+  }>('/api/merchants/batch-update', {
+    method: 'POST',
+    body: JSON.stringify({ updates, action }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    updatedCount: res.data?.updatedCount,
+    merchants: res.data?.merchants,
+    conflict: Boolean(res.status === 409 || res.data?.conflict),
+    conflictId: res.data?.conflictId,
+    currentVersion: res.data?.currentVersion,
+    error: res.error || res.data?.error,
   };
 }
 
@@ -300,10 +360,12 @@ export async function apiDeleteMerchant(
 export async function apiImportMerchants(
   merchants: BusinessRecord[],
   mode: 'merge' | 'replace' = 'merge',
+  confirmReplace = false,
 ): Promise<{
   ok: boolean;
   imported?: number;
   updated?: number;
+  archived?: number;
   total?: number;
   merchants?: BusinessRecord[];
   error?: string;
@@ -312,19 +374,22 @@ export async function apiImportMerchants(
     ok: boolean;
     imported: number;
     updated: number;
+    archived?: number;
     total: number;
     merchants: BusinessRecord[];
+    error?: string;
   }>('/api/merchants/import', {
     method: 'POST',
-    body: JSON.stringify({ merchants, mode }),
+    body: JSON.stringify({ merchants, mode, confirmReplace }),
   });
   return {
     ok: Boolean(res.ok && res.data?.ok),
     imported: res.data?.imported,
     updated: res.data?.updated,
+    archived: res.data?.archived,
     total: res.data?.total,
     merchants: res.data?.merchants,
-    error: res.error,
+    error: res.error || res.data?.error,
   };
 }
 
@@ -414,6 +479,20 @@ export interface ServerOrderItem {
   lineTotal: number;
 }
 
+export interface ServerOrderMerchantSplit {
+  id: number;
+  order_id: number;
+  order_reference: string;
+  business_id: string;
+  merchant_name: string;
+  items: ServerOrderItem[];
+  subtotal: number;
+  status: string;
+  payment_status: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ServerOrderRecord {
   id: number;
   reference: string;
@@ -422,12 +501,14 @@ export interface ServerOrderRecord {
   customer_address: string;
   zone: string;
   items: ServerOrderItem[];
+  merchant_splits?: ServerOrderMerchantSplit[];
   subtotal: number;
   delivery_fee: number;
   service_fee: number;
   total: number;
   payment_method: 'efectivo' | 'transferencia' | 'wompi';
   status: 'pendiente_despacho' | 'en_camino' | 'entregado' | 'cancelado';
+  route_stage?: string | null;
   payment_status: string;
   otp_pin?: string;
   wompi_transaction_id?: string | null;
@@ -435,6 +516,7 @@ export interface ServerOrderRecord {
   business_id?: string | null;
   buyer_id?: string | null;
   courier_id?: string | null;
+  courier_name?: string | null;
   created_at: string;
 }
 
@@ -516,6 +598,321 @@ export async function apiConfirmOrderDelivery(
     error: res.error || res.data?.error,
     networkError: res.status === 0,
   };
+}
+
+export async function apiAssignOrderCourier(
+  reference: string,
+  payload?: { courier_id?: string; courier_name?: string },
+): Promise<{
+  ok: boolean;
+  order?: ServerOrderRecord;
+  conflict?: boolean;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    order?: ServerOrderRecord;
+    error?: string;
+  }>(`/api/orders/${encodeURIComponent(reference)}/assign-courier`, {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    order: res.data?.order,
+    conflict: res.status === 409,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiUpdateOrderStatus(
+  reference: string,
+  payload: {
+    status?: 'pendiente_despacho' | 'en_camino' | 'entregado' | 'cancelado';
+    route_stage?: string;
+    payment_status?: string;
+  },
+): Promise<{
+  ok: boolean;
+  order?: ServerOrderRecord;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    order?: ServerOrderRecord;
+    error?: string;
+  }>(`/api/orders/${encodeURIComponent(reference)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    order: res.data?.order,
+    error: res.error || res.data?.error,
+  };
+}
+
+// ==================== COURIERS, WALLET & APPOINTMENTS API ====================
+
+export async function apiFetchCouriers(): Promise<{
+  ok: boolean;
+  couriers: CourierRecord[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    couriers?: CourierRecord[];
+    error?: string;
+  }>('/api/couriers');
+  if (!res.ok || !res.data || !Array.isArray(res.data.couriers)) {
+    return { ok: false, couriers: [], error: res.error || res.data?.error };
+  }
+  return { ok: true, couriers: res.data.couriers };
+}
+
+export async function apiCreateCourier(
+  courier: Partial<CourierRecord> & { nombre: string },
+): Promise<{ ok: boolean; courier?: CourierRecord; error?: string }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    courier?: CourierRecord;
+    error?: string;
+  }>('/api/couriers', {
+    method: 'POST',
+    body: JSON.stringify(courier),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    courier: res.data?.courier,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiUpdateCourier(
+  courierId: string,
+  patch: Partial<CourierRecord>,
+): Promise<{ ok: boolean; courier?: CourierRecord; error?: string }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    courier?: CourierRecord;
+    error?: string;
+  }>(`/api/couriers/${encodeURIComponent(courierId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    courier: res.data?.courier,
+    error: res.error || res.data?.error,
+  };
+}
+
+export interface ServerWalletTransaction {
+  id: string;
+  courierId: string;
+  reference: string;
+  type: string;
+  amountCop: number;
+  wompiTransactionId?: string | null;
+  createdAt: string;
+}
+
+export interface ServerWalletBalanceSummary {
+  courierId: string;
+  balanceCop: number;
+  updatedAt?: string | null;
+}
+
+export async function apiFetchWallet(): Promise<{
+  ok: boolean;
+  balanceCop?: number;
+  wallets: ServerWalletBalanceSummary[];
+  transactions: ServerWalletTransaction[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    balanceCop?: number;
+    wallets?: ServerWalletBalanceSummary[];
+    transactions?: ServerWalletTransaction[];
+    error?: string;
+  }>('/api/wallet');
+  if (!res.ok || !res.data?.ok) {
+    return {
+      ok: false,
+      wallets: [],
+      transactions: [],
+      error: res.error || res.data?.error,
+    };
+  }
+  return {
+    ok: true,
+    balanceCop: res.data.balanceCop,
+    wallets: Array.isArray(res.data.wallets) ? res.data.wallets : [],
+    transactions: Array.isArray(res.data.transactions) ? res.data.transactions : [],
+  };
+}
+
+export async function apiFetchCourierWallet(courierId: string): Promise<{
+  ok: boolean;
+  balanceCop: number;
+  transactions: ServerWalletTransaction[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    balanceCop?: number;
+    transactions?: ServerWalletTransaction[];
+    error?: string;
+  }>(`/api/couriers/${encodeURIComponent(courierId)}/wallet`);
+  if (!res.ok || !res.data?.ok) {
+    return {
+      ok: false,
+      balanceCop: 0,
+      transactions: [],
+      error: res.error || res.data?.error,
+    };
+  }
+  return {
+    ok: true,
+    balanceCop: Number(res.data.balanceCop || 0),
+    transactions: Array.isArray(res.data.transactions) ? res.data.transactions : [],
+  };
+}
+
+export async function apiCreateWalletTransaction(payload: {
+  courierId?: string;
+  type: string;
+  amountCop: number;
+  reference?: string;
+}): Promise<{
+  ok: boolean;
+  balanceCop?: number;
+  reference?: string;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    balanceCop?: number;
+    reference?: string;
+    error?: string;
+  }>('/api/wallet/transactions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    balanceCop: res.data?.balanceCop,
+    reference: res.data?.reference,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchAppointments(): Promise<{
+  ok: boolean;
+  appointments: AppointmentRecord[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    appointments?: AppointmentRecord[];
+    error?: string;
+  }>('/api/appointments');
+  if (!res.ok || !res.data || !Array.isArray(res.data.appointments)) {
+    return { ok: false, appointments: [], error: res.error || res.data?.error };
+  }
+  return { ok: true, appointments: res.data.appointments };
+}
+
+export async function apiCreateAppointment(
+  payload: Partial<AppointmentRecord>,
+): Promise<{
+  ok: boolean;
+  appointment?: AppointmentRecord;
+  conflict?: boolean;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    appointment?: AppointmentRecord;
+    error?: string;
+  }>('/api/appointments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    appointment: res.data?.appointment,
+    conflict: res.status === 409,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiUpdateAppointment(
+  appointmentId: string,
+  patch: { status: AppointmentRecord['status'] },
+): Promise<{
+  ok: boolean;
+  appointment?: AppointmentRecord;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    appointment?: AppointmentRecord;
+    error?: string;
+  }>(`/api/appointments/${encodeURIComponent(appointmentId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    appointment: res.data?.appointment,
+    error: res.error || res.data?.error,
+  };
+}
+
+export interface AdminLegalConsentRecord {
+  id: number;
+  user_id: string;
+  role: string;
+  consent_type: string;
+  accepted: number;
+  policy_version: string;
+  ip_address: string;
+  user_agent: string;
+  created_at_utc: string;
+}
+
+export async function apiFetchAdminPqrs(): Promise<{
+  ok: boolean;
+  tickets: PqrsTicketResponse[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    tickets?: PqrsTicketResponse[];
+    error?: string;
+  }>('/api/admin/pqrs');
+  if (!res.ok || !res.data || !Array.isArray(res.data.tickets)) {
+    return { ok: false, tickets: [], error: res.error || res.data?.error };
+  }
+  return { ok: true, tickets: res.data.tickets };
+}
+
+export async function apiFetchAdminLegalConsents(): Promise<{
+  ok: boolean;
+  consents: AdminLegalConsentRecord[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    consents?: AdminLegalConsentRecord[];
+    error?: string;
+  }>('/api/admin/legal-consents');
+  if (!res.ok || !res.data || !Array.isArray(res.data.consents)) {
+    return { ok: false, consents: [], error: res.error || res.data?.error };
+  }
+  return { ok: true, consents: res.data.consents };
 }
 
 export async function apiGetWompiSignature(reference: string): Promise<{
@@ -837,3 +1234,152 @@ export async function apiAdminRegisterCourier(payload: {
     };
   }
 }
+
+export interface ServerOwnerRecord {
+  id: string;
+  nombre: string;
+  email: string;
+  telefono: string;
+  merchantId?: string;
+  status?: string;
+  createdAt: number;
+}
+
+export async function apiFetchAdminOwners(): Promise<{
+  ok: boolean;
+  owners: ServerOwnerRecord[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    owners?: ServerOwnerRecord[];
+    error?: string;
+  }>('/api/admin/owners');
+  if (!res.ok || !res.data || !Array.isArray(res.data.owners)) {
+    return { ok: false, owners: [], error: res.error || res.data?.error };
+  }
+  return { ok: true, owners: res.data.owners };
+}
+
+export async function apiAdminAssignOwner(payload: {
+  businessId: string;
+  owner: {
+    id?: string;
+    nombre: string;
+    email: string;
+    telefono?: string;
+    password: string;
+  };
+}): Promise<{
+  ok: boolean;
+  owner?: ServerOwnerRecord;
+  merchant?: Record<string, unknown>;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    owner?: ServerOwnerRecord;
+    merchant?: Record<string, unknown>;
+    error?: string;
+  }>('/api/admin/owners/assign', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok && res.data?.owner),
+    owner: res.data?.owner,
+    merchant: res.data?.merchant,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiAdminGenerateLaunchOwners(
+  items: Array<{
+    businessId: string;
+    owner: {
+      id?: string;
+      nombre: string;
+      email: string;
+      telefono?: string;
+      password: string;
+    };
+  }>,
+): Promise<{
+  ok: boolean;
+  count: number;
+  createdOwners: ServerOwnerRecord[];
+  updatedMerchants: Record<string, unknown>[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    count?: number;
+    createdOwners?: ServerOwnerRecord[];
+    updatedMerchants?: Record<string, unknown>[];
+    error?: string;
+  }>('/api/admin/owners/generate-launch', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    count: Number(res.data?.count || 0),
+    createdOwners: Array.isArray(res.data?.createdOwners)
+      ? res.data.createdOwners
+      : [],
+    updatedMerchants: Array.isArray(res.data?.updatedMerchants)
+      ? res.data.updatedMerchants
+      : [],
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchDailyTags<T = Record<string, unknown>>(): Promise<{
+  ok: boolean;
+  initialized: boolean;
+  tags: T[] | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    initialized?: boolean;
+    tags?: T[] | null;
+    error?: string;
+  }>('/api/daily-tags');
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      initialized: false,
+      tags: null,
+      error: res.error || res.data?.error,
+    };
+  }
+  return {
+    ok: true,
+    initialized: Boolean(res.data.initialized),
+    tags: Array.isArray(res.data.tags) ? res.data.tags : null,
+  };
+}
+
+export async function apiSaveDailyTags<T = Record<string, unknown>>(
+  tags: T[],
+): Promise<{
+  ok: boolean;
+  tags?: T[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    tags?: T[];
+    error?: string;
+  }>('/api/admin/daily-tags', {
+    method: 'PUT',
+    body: JSON.stringify({ tags }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    tags: Array.isArray(res.data?.tags) ? res.data.tags : undefined,
+    error: res.error || res.data?.error,
+  };
+}
+

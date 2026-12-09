@@ -77,20 +77,45 @@ import {
 
 type CourierTab = 'mandados' | 'billetera' | 'cobertura' | 'perfil';
 
-const OFFLINE_OTP_QUEUE_STORAGE_KEY = 'atennto_courier_offline_otp_queue_v1';
+const OFFLINE_OTP_QUEUE_STORAGE_KEY = 'atennto_courier_offline_otp_queue_v2';
+const LEGACY_OFFLINE_OTP_QUEUE_KEY = 'atennto_courier_offline_otp_queue_v1';
 
+/**
+ * Cola offline segura (F-10): NUNCA persiste el PIN OTP en texto claro en localStorage.
+ * Guarda únicamente la metadata del intento pendiente/firmado ligada al orderId/orderCode
+ * real del servidor para re-sincronizar contra POST /api/orders/:reference/confirm-delivery.
+ */
 interface QueuedDeliveryConfirmation {
+  queueId: string;
   orderId: string;
   orderCode: string;
   courierId: string;
-  deliveryPin: string;
   cashCollectedCop?: number;
+  attemptSignature: string;
+  status: 'pending_pin_verification';
   queuedAt: number;
+}
+
+function buildOfflineAttemptSignature(
+  orderId: string,
+  orderCode: string,
+  courierId: string,
+  queuedAt: number,
+): string {
+  const seed = `${orderId}|${orderCode}|${courierId}|${queuedAt}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `att-${(hash >>> 0).toString(16).padStart(8, '0')}-${queuedAt.toString(36)}`;
 }
 
 function readOfflineOtpQueue(): QueuedDeliveryConfirmation[] {
   if (typeof window === 'undefined') return [];
   try {
+    // Limpiar clave v1 legada si existía con PINs en claro
+    window.localStorage.removeItem(LEGACY_OFFLINE_OTP_QUEUE_KEY);
     const raw = window.localStorage.getItem(OFFLINE_OTP_QUEUE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -101,7 +126,9 @@ function readOfflineOtpQueue(): QueuedDeliveryConfirmation[] {
               item &&
                 typeof item === 'object' &&
                 typeof item.orderId === 'string' &&
-                typeof item.deliveryPin === 'string',
+                typeof item.orderCode === 'string' &&
+                typeof item.attemptSignature === 'string' &&
+                !('deliveryPin' in item),
             ),
         )
       : [];
@@ -113,12 +140,25 @@ function readOfflineOtpQueue(): QueuedDeliveryConfirmation[] {
 function saveOfflineOtpQueue(queue: QueuedDeliveryConfirmation[]): void {
   if (typeof window === 'undefined') return;
   try {
+    window.localStorage.removeItem(LEGACY_OFFLINE_OTP_QUEUE_KEY);
     if (queue.length === 0) {
       window.localStorage.removeItem(OFFLINE_OTP_QUEUE_STORAGE_KEY);
     } else {
+      const sanitizedQueue = queue.map((item) => ({
+        queueId: item.queueId,
+        orderId: item.orderId,
+        orderCode: item.orderCode,
+        courierId: item.courierId,
+        ...(typeof item.cashCollectedCop === 'number'
+          ? { cashCollectedCop: item.cashCollectedCop }
+          : {}),
+        attemptSignature: item.attemptSignature,
+        status: 'pending_pin_verification' as const,
+        queuedAt: item.queuedAt,
+      }));
       window.localStorage.setItem(
         OFFLINE_OTP_QUEUE_STORAGE_KEY,
-        JSON.stringify(queue),
+        JSON.stringify(sanitizedQueue),
       );
     }
   } catch {
@@ -353,6 +393,9 @@ export function CourierDashboard({
     myCompletedMandados.length,
   ]);
 
+  // Referencia volátil en RAM únicamente (jamás persistida en localStorage) para intentos durante la misma sesión sin señal
+  const volatileSessionPinRef = useRef<Record<string, string>>({});
+
   const flushOfflineOtpQueue = async () => {
     const currentQueue = readOfflineOtpQueue();
     const myPending = currentQueue.filter((q) => q.courierId === courier.id);
@@ -361,20 +404,49 @@ export function CourierDashboard({
 
     setIsFlushingOfflineQueue(true);
     let syncedCount = 0;
+    let needsPinReentryCount = 0;
     const remaining: QueuedDeliveryConfirmation[] = currentQueue.filter(
       (q) => q.courierId !== courier.id,
     );
 
     for (const item of myPending) {
+      const targetOrder = orders.find(
+        (o) => o.id === item.orderId || o.code === item.orderCode,
+      );
+      if (targetOrder && targetOrder.status === 'Entregado') {
+        delete volatileSessionPinRef.current[item.orderId];
+        continue;
+      }
+
+      const volatilePin = (
+        volatileSessionPinRef.current[item.orderId] ||
+        otpInputs[item.orderId] ||
+        ''
+      )
+        .replace(/\D/g, '')
+        .trim();
+
+      if (!/^\d{4}$/.test(volatilePin)) {
+        needsPinReentryCount += 1;
+        remaining.push(item);
+        setOtpErrors((prev) => ({
+          ...prev,
+          [item.orderId]:
+            'Señal recuperada: por seguridad, vuelve a ingresar el PIN OTP de 4 dígitos del cliente para validar esta entrega en el servidor.',
+        }));
+        continue;
+      }
+
       try {
         const res = await onAdvanceRouteStage(
           item.orderId,
           'Entregado',
-          item.deliveryPin,
+          volatilePin,
           item.cashCollectedCop,
         );
         if (!res || res.ok) {
           syncedCount += 1;
+          delete volatileSessionPinRef.current[item.orderId];
           setOfflineCache(removeOfflineRouteCacheEntry(item.orderId));
           setOtpInputs((prev) => {
             const next = { ...prev };
@@ -395,6 +467,7 @@ export function CourierDashboard({
         } else if (isLikelyNetworkFailure(null, res.error, res.networkError)) {
           remaining.push(item);
         } else {
+          delete volatileSessionPinRef.current[item.orderId];
           setOtpErrors((prev) => ({
             ...prev,
             [item.orderId]:
@@ -421,7 +494,11 @@ export function CourierDashboard({
 
     if (syncedCount > 0) {
       setOfflineQueueNotice(
-        `Conexión recuperada: se sincronizó correctamente ${syncedCount} confirmación(es) OTP pendiente(s).`,
+        `Conexión recuperada: se sincronizó correctamente ${syncedCount} confirmación(es) OTP pendiente(s) contra el servidor.`,
+      );
+    } else if (needsPinReentryCount > 0) {
+      setOfflineQueueNotice(
+        `Conexión recuperada: tienes ${needsPinReentryCount} entrega(s) pendiente(s) de confirmar. Ingresa el PIN de 4 dígitos para validar con el servidor.`,
       );
     }
   };
@@ -525,16 +602,31 @@ export function CourierDashboard({
     cashCollectedCop?: number,
   ) => {
     const order = orders.find((o) => o.id === orderId);
+    const resolvedOrderCode = order?.code || orderId;
+    const queuedAt = Date.now();
+    const cleanPin = (deliveryPin ?? '').replace(/\D/g, '').trim();
+    // El PIN solo se conserva en memoria volátil de la sesión actual (NUNCA en localStorage)
+    if (/^\d{4}$/.test(cleanPin)) {
+      volatileSessionPinRef.current[orderId] = cleanPin;
+    }
+
     const entry: QueuedDeliveryConfirmation = {
+      queueId: `q-${orderId}-${queuedAt}`,
       orderId,
-      orderCode: order?.code || orderId,
+      orderCode: resolvedOrderCode,
       courierId: courier.id,
-      deliveryPin: (deliveryPin ?? '').replace(/\D/g, '').trim(),
       cashCollectedCop:
         typeof cashCollectedCop === 'number' && Number.isFinite(cashCollectedCop)
           ? Math.round(cashCollectedCop)
           : undefined,
-      queuedAt: Date.now(),
+      attemptSignature: buildOfflineAttemptSignature(
+        orderId,
+        resolvedOrderCode,
+        courier.id,
+        queuedAt,
+      ),
+      status: 'pending_pin_verification',
+      queuedAt,
     };
     const nextQueue = [
       ...readOfflineOtpQueue().filter((q) => q.orderId !== orderId),
@@ -543,7 +635,7 @@ export function CourierDashboard({
     saveOfflineOtpQueue(nextQueue);
     setOfflineOtpQueue(nextQueue);
     setOfflineQueueNotice(
-      'Sin señal: confirmación guardada en cola, se enviará al recuperar conexión',
+      'Sin señal: intento de cierre firmado y en cola segura (sin guardar el PIN en disco). Se validará contra el servidor al recuperar conexión.',
     );
     setOtpErrors((prev) => {
       if (!prev[orderId]) return prev;

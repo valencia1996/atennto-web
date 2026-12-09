@@ -35,7 +35,9 @@ import {
 } from '../utils/appointmentSlots';
 import type { WompiPaymentRequest } from '../utils/wompiGateway';
 import {
+  apiCreateAppointment,
   apiCreatePaymentIntent,
+  apiFetchAppointments,
   apiFetchMerchants,
   apiRecordLegalConsent,
 } from '../utils/apiClient';
@@ -416,6 +418,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             // en el cliente hasta recibir confirmación oficial del webhook en servidor.
             setVerifyingWompiRef(ref);
             void apiFetchMerchants();
+            void apiFetchAppointments();
             const pendingRecord = buildAppointmentDraft(false, ref);
             finalizeAppointment(pendingRecord);
           } else {
@@ -429,8 +432,16 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       return;
     }
 
-    const record = buildAppointmentDraft(false);
-    finalizeAppointment(record);
+    const draft = buildAppointmentDraft(false);
+    const createdRes = await apiCreateAppointment(draft);
+    if (!createdRes.ok || !createdRes.appointment) {
+      setFormError(
+        createdRes.error ||
+          'No fue posible guardar la cita en el servidor de ATENNTO. Intenta de nuevo en unos segundos.'
+      );
+      return;
+    }
+    finalizeAppointment(createdRes.appointment);
   };
 
   const whatsappConfirmUrl = confirmedAppointment
