@@ -1759,51 +1759,19 @@ export function ensureRealMerchantProfiles(
   owners: OwnerRecord[];
   createdCount: number;
 } {
-  const ownerMap = new Map<string, OwnerRecord>();
-  const usedEmails = new Set<string>();
+  const seenIds = new Set<string>();
   const nextOwners: OwnerRecord[] = [];
   existingOwners.forEach((owner) => {
     if (!owner || !owner.id) return;
     if (owner.id === 'owner-julian' || owner.id === 'owner-andres') return;
-    ownerMap.set(owner.id, owner);
-    if (owner.email) usedEmails.add(owner.email.trim().toLowerCase());
+    if (seenIds.has(owner.id)) return;
+    seenIds.add(owner.id);
     nextOwners.push(owner);
   });
-  let createdCount = 0;
   return {
-    businesses: rawBusinesses.map((biz, idx) => {
-      if (
-        biz.ownerId &&
-        biz.ownerId !== 'owner-julian' &&
-        biz.ownerId !== 'owner-andres' &&
-        ownerMap.has(biz.ownerId)
-      ) {
-        return biz;
-      }
-      const baseHandle = slugifyOwnerHandle(biz.nombre) || `comercio.${idx + 1}`;
-      let emailCandidate = `${baseHandle}@atennto.co`;
-      let suffix = 2;
-      while (usedEmails.has(emailCandidate)) {
-        emailCandidate = `${baseHandle}.${suffix}@atennto.co`;
-        suffix += 1;
-      }
-      usedEmails.add(emailCandidate);
-      const ownerId = `owner-${biz.id}`;
-      const pin = hashDeterministicPin(`${biz.id}::${biz.nombre}`);
-      const newOwner: OwnerRecord = {
-        id: ownerId,
-        nombre: `Titular ${biz.nombre}`,
-        telefono: extractCleanBusinessPhone(biz.telefono),
-        email: emailCandidate,
-        password: `Cisneros#${pin}`,
-      };
-      ownerMap.set(ownerId, newOwner);
-      nextOwners.push(newOwner);
-      createdCount += 1;
-      return { ...biz, ownerId };
-    }),
+    businesses: rawBusinesses,
     owners: nextOwners,
-    createdCount,
+    createdCount: 0,
   };
 }
 

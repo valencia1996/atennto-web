@@ -74,25 +74,42 @@ pm2 logs atennto --lines 30
 
 ---
 
-## 4. Respaldos automáticos en caliente de SQLite (Cron sin bloqueo)
+## 4. Respaldos automáticos en caliente de SQLite (Cron sin bloqueo) y Rotación de Logs
 
 Crea el directorio de respaldos e instala `sqlite3` si aún no está presente (`sudo apt install -y sqlite3`):
 
 ```bash
 sudo mkdir -p /var/backups/atennto
+chmod +x /var/www/atennto/scripts/backup-sqlite.sh
 ```
 
-Configura un cron diario (`crontab -e`) usando `.backup` en caliente (compatible con modo WAL, **sin detener PM2 ni bloquear la app**):
+Configura un cron diario (`crontab -e`) usando el script `scripts/backup-sqlite.sh` (ejecuta `.backup` en caliente compatible con WAL, verifica integridad con `PRAGMA quick_check` y depura copias >14 días automáticamente):
 
 ```cron
-0 3 * * * sqlite3 /var/www/atennto/data/atennto.db ".backup '/var/backups/atennto/atennto_$(date +\%F_\%H\%M).db'"
+0 3 * * * /var/www/atennto/scripts/backup-sqlite.sh >> /var/log/atennto-backup.log 2>&1
 ```
 
-Opcionalmente, agrega una segunda línea para retener únicamente los últimos 14 días de copias:
+También puedes ejecutar el respaldo manual en caliente en una sola línea:
 
-```cron
-30 3 * * * find /var/backups/atennto -name "atennto_*.db" -mtime +14 -delete
+```bash
+sqlite3 /var/www/atennto/data/atennto.db ".backup '/var/backups/atennto/atennto_$(date +%F_%H%M).db'"
 ```
+
+### Rotación automática de logs PM2 (`pm2-logrotate`)
+
+`ecosystem.config.cjs` escribe los registros en `./logs/atennto-out.log` y `./logs/atennto-error.log` con `kill_timeout: 5000` (dando margen al cierre limpio `wal_checkpoint(TRUNCATE)`). Instala y configura `pm2-logrotate` una sola vez en la VPS para evitar que los logs llenen el disco:
+
+```bash
+pm2 install pm2-logrotate
+pm2 set pm2-logrotate:max_size 20M
+pm2 set pm2-logrotate:retain 14
+pm2 set pm2-logrotate:compress true
+pm2 set pm2-logrotate:rotateInterval '0 0 * * *'
+```
+
+### Verificación Google Play (TWA / Digital Asset Links)
+
+Antes de publicar en Google Play, configura en `.env` las variables `TWA_PACKAGE_NAME=co.atennto.app` y `TWA_SHA256_FINGERPRINTS="AA:BB:..."` (huella SHA-256 oficial de Google Play App Signing, o actualiza `public/.well-known/assetlinks.json`). El servidor expone dinámicamente `https://atennto.co/.well-known/assetlinks.json` con `Content-Type: application/json` (HTTP 200).
 
 ### Rescate inicial de comercios locales (localStorage -> SQLite)
 

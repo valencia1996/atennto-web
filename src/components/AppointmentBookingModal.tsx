@@ -194,12 +194,17 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
   const totalCop = servicePriceCop + travelExtraCop;
 
-  const depositPct = Math.min(
-    100,
-    Math.max(10, service?.depositPercentage || effectiveConfig.depositPercentage || 30)
-  );
+  const rawDepositPct =
+    service?.depositPercentage ??
+    (service as { depositPercent?: number } | undefined)?.depositPercent ??
+    effectiveConfig.depositPercentage ??
+    (effectiveConfig as { depositPercent?: number }).depositPercent ??
+    30;
+  const depositPct = Math.min(100, Math.max(10, Number(rawDepositPct) || 30));
   const depositCop =
-    totalCop > 0 ? Math.max(5000, Math.round((totalCop * depositPct) / 100)) : 0;
+    totalCop > 0
+      ? Math.min(totalCop, Math.max(5000, Math.round((totalCop * depositPct) / 100)))
+      : 0;
 
   const travelBufferMinutes =
     modality === 'a_domicilio' ? selectedZone.bufferMin : 0;
@@ -361,12 +366,19 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
     const cleanBuyerId =
       currentBuyer?.id || clientPhone.replace(/\D/g, '') || 'guest_booking';
-    void apiRecordLegalConsent({
+    const consentRes = await apiRecordLegalConsent({
       user_id: cleanBuyerId,
       role: 'buyer',
       consent_type: 'buyer_booking_habeas',
       accepted: true,
     });
+    if (!consentRes.ok) {
+      setFormError(
+        consentRes.error ||
+          'No fue posible registrar tu autorización de Habeas Data (Ley 1581) en el servidor. Intenta nuevamente.'
+      );
+      return;
+    }
 
     const wantsOnlinePayment =
       (paymentMode === 'anticipo_wompi' || paymentMode === 'pago_total_wompi') &&
@@ -386,6 +398,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         clientPhone: clientPhone.trim(),
         date: selectedDate,
         startTime: selectedSlotStart,
+        endTime: selectedSlotEnd || undefined,
+        durationMinutes,
       });
 
       if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
@@ -405,6 +419,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         reference: ref,
         concepto:
           intentRes.concept ||
+          intentRes.concepto ||
           `${
             paymentMode === 'anticipo_wompi' ? 'Anticipo cita' : 'Pago cita'
           }: ${service.nombre} en ${businessName}`,

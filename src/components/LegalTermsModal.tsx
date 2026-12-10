@@ -165,7 +165,7 @@ export function LegalTermsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="legal-terms-modal-title"
-      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto bg-black/55 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div

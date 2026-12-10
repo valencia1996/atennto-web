@@ -840,8 +840,8 @@ export function CourierSecurityApplicationForm({
           />
           <span className="text-xs text-slate-700 leading-relaxed">
             {needsMotorizedDocs
-              ? 'Declaro bajo juramento que mis documentos de identidad, SOAT y Técnico-Mecánica están vigentes, y acepto los '
-              : 'Declaro bajo juramento que mis documentos de identidad y domicilio son verídicos y vigentes, y acepto los '}
+              ? 'Declaro bajo juramento que mis documentos de identidad, SOAT y Técnico-Mecánica están vigentes, autorizo expresamente a ATENNTO el tratamiento de mis datos personales, datos biométricos (selfie con cédula) y geolocalización GPS en servicio conforme a la Ley 1581 de 2012 (Habeas Data), y acepto los '
+              : 'Declaro bajo juramento que mis documentos de identidad y domicilio son verídicos y vigentes, autorizo expresamente a ATENNTO el tratamiento de mis datos personales, datos biométricos (selfie con cédula) y geolocalización GPS en servicio conforme a la Ley 1581 de 2012 (Habeas Data), y acepto los '}
             <button
               type="button"
               onClick={() => window.abrirModalTerminos?.()}

@@ -42,13 +42,15 @@ export async function parseSafeJsonResponse<T>(
   const isJson = contentType.includes('application/json');
 
   if (!isJson) {
+    const statusError =
+      response.status === 413
+        ? 'El tamaño de las imágenes o archivos supera el límite permitido por el servidor (8 MB). Comprime o reduce el tamaño de las fotos e intenta de nuevo.'
+        : `El servidor no está disponible en este momento (HTTP ${response.status}). Verifica que el backend esté activo.`;
     return {
       ok: false,
       status: response.status,
       data: null,
-      error: response.ok
-        ? fallbackError
-        : `El servidor no está disponible en este momento (HTTP ${response.status}). Verifica que el backend esté activo.`,
+      error: response.ok ? fallbackError : statusError,
     };
   }
 
@@ -850,7 +852,13 @@ export async function apiCreateAppointment(
 
 export async function apiUpdateAppointment(
   appointmentId: string,
-  patch: { status: AppointmentRecord['status'] },
+  patch: {
+    status: AppointmentRecord['status'];
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+    merchantNotes?: string;
+  },
 ): Promise<{
   ok: boolean;
   appointment?: AppointmentRecord;
@@ -956,6 +964,8 @@ export async function apiCreatePaymentIntent(payload: {
   clientPhone?: string;
   date?: string;
   startTime?: string;
+  endTime?: string;
+  durationMinutes?: number;
 }): Promise<{
   ok: boolean;
   reference?: string;
@@ -963,6 +973,7 @@ export async function apiCreatePaymentIntent(payload: {
   amountInCents?: number;
   integrity?: string | null;
   concept?: string;
+  concepto?: string;
   appointmentId?: string;
   error?: string;
 }> {
@@ -980,13 +991,15 @@ export async function apiCreatePaymentIntent(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  const resolvedConcept = res.data?.concept || res.data?.concepto;
   return {
     ok: Boolean(res.ok && res.data?.ok && res.data?.reference),
     reference: res.data?.reference,
     amountCop: res.data?.amountCop,
     amountInCents: res.data?.amountInCents,
     integrity: res.data?.integrity ?? null,
-    concept: res.data?.concept || res.data?.concepto,
+    concept: resolvedConcept,
+    concepto: resolvedConcept,
     appointmentId: res.data?.appointmentId,
     error: res.error || res.data?.error,
   };
@@ -1242,6 +1255,7 @@ export interface ServerOwnerRecord {
   telefono: string;
   merchantId?: string;
   status?: string;
+  tempPassword?: string;
   createdAt: number;
 }
 
@@ -1382,4 +1396,286 @@ export async function apiSaveDailyTags<T = Record<string, unknown>>(
     error: res.error || res.data?.error,
   };
 }
+
+export async function apiAdminUpdateUserCredentials(
+  userId: string,
+  payload: {
+    role: 'owner' | 'courier' | 'buyer';
+    businessId?: string;
+    nombre?: string;
+    email?: string;
+    telefono?: string;
+    password: string;
+  },
+): Promise<{
+  ok: boolean;
+  user?: ServerOwnerRecord & { role?: string };
+  merchant?: Record<string, unknown>;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    user?: ServerOwnerRecord & { role?: string };
+    merchant?: Record<string, unknown>;
+    error?: string;
+  }>(`/api/admin/users/${encodeURIComponent(userId)}/credentials`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok && res.data?.user),
+    user: res.data?.user,
+    merchant: res.data?.merchant,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchAdminWompiConfig<T = Record<string, unknown>>(): Promise<{
+  ok: boolean;
+  config: T | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    config?: T | null;
+    error?: string;
+  }>('/api/admin/wompi-config');
+  if (!res.ok || !res.data) {
+    return { ok: false, config: null, error: res.error || res.data?.error };
+  }
+  return { ok: true, config: res.data.config ?? null };
+}
+
+export async function apiSaveAdminWompiConfig<T = Record<string, unknown>>(
+  config: T,
+): Promise<{
+  ok: boolean;
+  config?: T;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    config?: T;
+    error?: string;
+  }>('/api/admin/wompi-config', {
+    method: 'PUT',
+    body: JSON.stringify({ config }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    config: res.data?.config,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchAdminAuditSettings<T = Record<string, unknown>>(): Promise<{
+  ok: boolean;
+  settings: T | null;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    settings?: T | null;
+    error?: string;
+  }>('/api/admin/audit-settings');
+  if (!res.ok || !res.data) {
+    return { ok: false, settings: null, error: res.error || res.data?.error };
+  }
+  return { ok: true, settings: res.data.settings ?? null };
+}
+
+export async function apiSaveAdminAuditSettings<T = Record<string, unknown>>(
+  settings: T,
+): Promise<{
+  ok: boolean;
+  settings?: T;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    settings?: T;
+    error?: string;
+  }>('/api/admin/audit-settings', {
+    method: 'PUT',
+    body: JSON.stringify({ settings }),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    settings: res.data?.settings,
+    error: res.error || res.data?.error,
+  };
+}
+
+export interface ServerMerchantWalletTransaction {
+  id: string;
+  businessId: string;
+  type: 'bank_payout' | 'membership_offset' | 'escrow_hold' | 'escrow_release';
+  concept: string;
+  amount: number;
+  status: 'En Custodia' | 'Disponible' | 'Procesada';
+  createdAt: string;
+  reference?: string;
+}
+
+export async function apiFetchMerchantWalletTransactions(): Promise<{
+  ok: boolean;
+  transactions: ServerMerchantWalletTransaction[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    transactions?: ServerMerchantWalletTransaction[];
+    error?: string;
+  }>('/api/merchants/wallet-transactions');
+  if (!res.ok || !res.data?.ok) {
+    return {
+      ok: false,
+      transactions: [],
+      error: res.error || res.data?.error,
+    };
+  }
+  return {
+    ok: true,
+    transactions: Array.isArray(res.data.transactions)
+      ? res.data.transactions
+      : [],
+  };
+}
+
+export async function apiCreateMerchantWalletTransaction(
+  businessId: string,
+  payload: {
+    type: 'bank_payout' | 'membership_offset';
+    amountCop?: number;
+  },
+): Promise<{
+  ok: boolean;
+  transaction?: ServerMerchantWalletTransaction;
+  availableBalanceCop?: number;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    transaction?: ServerMerchantWalletTransaction;
+    availableBalanceCop?: number;
+    error?: string;
+  }>(`/api/merchants/${encodeURIComponent(businessId)}/wallet-transactions`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    transaction: res.data?.transaction,
+    availableBalanceCop: res.data?.availableBalanceCop,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchAdminStaffProfiles<T = Record<string, unknown>>(): Promise<{
+  ok: boolean;
+  profiles: T[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    profiles?: T[];
+    error?: string;
+  }>('/api/admin/staff-profiles');
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, profiles: [], error: res.error || res.data?.error };
+  }
+  return {
+    ok: true,
+    profiles: Array.isArray(res.data.profiles) ? res.data.profiles : [],
+  };
+}
+
+export async function apiCreateAdminStaffProfile<T = Record<string, unknown>>(payload: {
+  nombre: string;
+  email: string;
+  telefono?: string;
+  cargo: string;
+  permissions?: Record<string, unknown>;
+  password: string;
+}): Promise<{
+  ok: boolean;
+  profile?: T;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    profile?: T;
+    error?: string;
+  }>('/api/admin/staff-profiles', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    profile: res.data?.profile,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiUpdateAdminStaffProfile<T = Record<string, unknown>>(
+  profileId: string,
+  patch: {
+    permissions?: Record<string, unknown>;
+    activo?: boolean;
+    password?: string;
+    cargo?: string;
+  },
+): Promise<{
+  ok: boolean;
+  profile?: T;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    profile?: T;
+    error?: string;
+  }>(`/api/admin/staff-profiles/${encodeURIComponent(profileId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    profile: res.data?.profile,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiDeleteAdminStaffProfile(
+  profileId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await apiRequest<{ ok: boolean; error?: string }>(
+    `/api/admin/staff-profiles/${encodeURIComponent(profileId)}`,
+    { method: 'DELETE' },
+  );
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiChangeOwnPassword(payload: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; message?: string; error?: string }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }>('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    message: res.data?.message,
+    error: res.error || res.data?.error,
+  };
+}
+
+
 

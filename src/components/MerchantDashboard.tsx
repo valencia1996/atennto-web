@@ -1,4 +1,4 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import {
   Plus,
   LogOut,
@@ -109,6 +109,8 @@ export interface AddBusinessPayload {
   kyb?: BusinessKybProfile;
 }
 
+export type AsyncSaveResult = { ok: boolean; error?: string; merchant?: BusinessRecord };
+
 interface MerchantDashboardProps {
   owner: OwnerRecord;
   businesses: BusinessRecord[];
@@ -120,25 +122,33 @@ interface MerchantDashboardProps {
   activeTab: DashboardTab;
   onChangeTab: (tab: DashboardTab) => void;
   onSelectBusiness: (businessId: string) => void;
-  onUpdateBusiness: (updated: BusinessRecord) => void;
+  onUpdateBusiness: (
+    updated: BusinessRecord,
+  ) => Promise<AsyncSaveResult | void> | void;
   onAddBusiness: (payload: AddBusinessPayload) => void;
-  onChangePlan: (businessId: string, plan: BusinessPlan) => void;
+  onChangePlan: (
+    businessId: string,
+    plan: BusinessPlan,
+  ) => Promise<AsyncSaveResult | void> | void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
   onInspectOrderTracker: (orderId: string) => void;
   onSaveReceiverAccount: (
     businessId: string,
     account: ReceiverBankAccount,
-  ) => void;
+  ) => Promise<AsyncSaveResult | void> | void;
   onSaveBillingConfig: (
     businessId: string,
     config: AtenntoBillingConfig,
-  ) => void;
-  onRequestBankTransfer: (businessId: string, amount: number) => void;
+  ) => Promise<AsyncSaveResult | void> | void;
+  onRequestBankTransfer: (
+    businessId: string,
+    amount: number,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onCrossMembershipFromBalance: (
     businessId: string,
     amount: number,
     planLabel: string,
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onUpdateOmnichannelMessage: (msg: OmnichannelMessage) => void;
   onLogout: () => void;
   onBackToPublic: () => void;
@@ -146,7 +156,9 @@ interface MerchantDashboardProps {
   pushNotifications: DashboardPushControls;
   availableTags?: DirectoryTag[];
   appointments?: AppointmentRecord[];
-  onUpdateAppointment?: (updated: AppointmentRecord) => void;
+  onUpdateAppointment?: (
+    updated: AppointmentRecord,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function MerchantDashboard({
@@ -193,6 +205,7 @@ export function MerchantDashboard({
   const [tags, setTags] = useState<DirectoryTag[]>([]);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [fichaError, setFichaError] = useState<string | null>(null);
+  const [savingFicha, setSavingFicha] = useState(false);
 
   // Add another business modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -208,14 +221,19 @@ export function MerchantDashboard({
 
   // Membership & 1-click service requests feedback
   const [planFeedback, setPlanFeedback] = useState<string | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [requestedService, setRequestedService] = useState<{
     title: string;
     price: string;
     whatsappUrl: string;
   } | null>(null);
 
+  const lastBusinessIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!selectedBusiness) return;
+    const switchedBusiness = lastBusinessIdRef.current !== selectedBusiness.id;
+    lastBusinessIdRef.current = selectedBusiness.id;
     const baseCoords = getBusinessCoordinates(selectedBusiness);
     setNombre(selectedBusiness.nombre);
     setSector(selectedBusiness.sector);
@@ -229,9 +247,12 @@ export function MerchantDashboard({
     setDescripcion(selectedBusiness.descripcion);
     setFoto(selectedBusiness.foto ?? '');
     setTags(selectedBusiness.tags);
-    setSaveFeedback(null);
-    setFichaError(null);
-    setPlanFeedback(null);
+    if (switchedBusiness) {
+      setSaveFeedback(null);
+      setFichaError(null);
+      setPlanFeedback(null);
+      setPlanError(null);
+    }
   }, [selectedBusiness]);
 
   const handleCaptureMerchantGps = () => {
@@ -259,9 +280,9 @@ export function MerchantDashboard({
     );
   };
 
-  const handleSaveFicha = (e: FormEvent) => {
+  const handleSaveFicha = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedBusiness) return;
+    if (!selectedBusiness || savingFicha) return;
     setFichaError(null);
     setSaveFeedback(null);
 
@@ -287,28 +308,49 @@ export function MerchantDashboard({
         ? Number(parsedLng.toFixed(6))
         : fallbackCoords.lng;
 
-    onUpdateBusiness({
-      ...selectedBusiness,
-      nombre: nombre.trim(),
-      sector,
-      telefono: cleanPhone.startsWith('57') ? cleanPhone : `57${cleanPhone}`,
-      direccion: direccion.trim(),
-      mapsQuery: mapsQuery.trim() || undefined,
-      lat: finalLat,
-      lng: finalLng,
-      horario: horario.trim() || undefined,
-      descripcion: descripcion.trim(),
-      foto: foto.trim() || selectedBusiness.foto,
-      tags: tags.length > 0 ? tags : selectedBusiness.tags,
-    });
-    setSaveFeedback(
-      'Cambios guardados. Tu ficha y coordenadas GPS ya se actualizaron en la vitrina pública.',
-    );
+    setSavingFicha(true);
+    try {
+      const result = await onUpdateBusiness({
+        ...selectedBusiness,
+        nombre: nombre.trim(),
+        sector,
+        telefono: cleanPhone.startsWith('57') ? cleanPhone : `57${cleanPhone}`,
+        direccion: direccion.trim(),
+        mapsQuery: mapsQuery.trim() || undefined,
+        lat: finalLat,
+        lng: finalLng,
+        horario: horario.trim() || undefined,
+        descripcion: descripcion.trim(),
+        foto: foto.trim() || selectedBusiness.foto,
+        tags: tags.length > 0 ? tags : selectedBusiness.tags,
+      });
+      if (result && result.ok === false) {
+        setFichaError(
+          result.error ||
+            'No se pudieron guardar los cambios en el servidor. Intenta de nuevo.',
+        );
+        return;
+      }
+      setSaveFeedback(
+        'Cambios guardados en el servidor. Tu ficha y coordenadas GPS ya se actualizaron en la vitrina pública.',
+      );
+    } finally {
+      setSavingFicha(false);
+    }
   };
 
-  const handlePlanSwitch = (planId: BusinessPlan, planLabel: string) => {
+  const handlePlanSwitch = async (planId: BusinessPlan, planLabel: string) => {
     if (!selectedBusiness) return;
-    onChangePlan(selectedBusiness.id, planId);
+    setPlanError(null);
+    setPlanFeedback(null);
+    const result = await onChangePlan(selectedBusiness.id, planId);
+    if (result && result.ok === false) {
+      setPlanError(
+        result.error ||
+          'El cambio de plan requiere confirmación de pago Wompi o activación desde Torre de Control.',
+      );
+      return;
+    }
     setPlanFeedback(
       `Plan actualizado a ${planLabel} para "${selectedBusiness.nombre}". Los permisos y la vitrina pública ya están actualizados.`,
     );
@@ -824,10 +866,13 @@ export function MerchantDashboard({
             <div className="pt-2 flex justify-end">
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-sm font-semibold transition-colors min-h-[44px]"
+                disabled={savingFicha}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors min-h-[44px]"
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
-                <span>Guardar cambios en mi ficha</span>
+                <span>
+                  {savingFicha ? 'Guardando...' : 'Guardar cambios en mi ficha'}
+                </span>
               </button>
             </div>
           </form>
@@ -1014,6 +1059,24 @@ export function MerchantDashboard({
                 <span className="uppercase">{selectedBusiness.plan}</span>
               </div>
             </div>
+
+            {planError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-xl px-4 py-3 font-medium"
+              >
+                <span>{planError}</span>
+              </div>
+            )}
+
+            {planError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-xl px-4 py-3 font-medium"
+              >
+                <span>{planError}</span>
+              </div>
+            )}
 
             {planFeedback && (
               <div

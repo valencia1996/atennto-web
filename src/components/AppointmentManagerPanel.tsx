@@ -35,8 +35,12 @@ import {
 interface AppointmentManagerPanelProps {
   business: BusinessRecord;
   appointments: AppointmentRecord[];
-  onUpdateBusiness: (updated: BusinessRecord) => void;
-  onUpdateAppointment: (updated: AppointmentRecord) => void;
+  onUpdateBusiness: (
+    updated: BusinessRecord,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onUpdateAppointment: (
+    updated: AppointmentRecord,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 const WEEKDAY_LABELS: Array<{ day: number; label: string }> = [
@@ -110,12 +114,23 @@ export const AppointmentManagerPanel: React.FC<AppointmentManagerPanelProps> = (
         ? confirmedAppointments
         : historyAppointments;
 
-  const persistBookingConfig = (nextConfig: BusinessBookingConfig, message: string) => {
+  const persistBookingConfig = async (
+    nextConfig: BusinessBookingConfig,
+    message: string,
+  ) => {
+    const prevConfig = config;
     setConfig(nextConfig);
-    onUpdateBusiness({
+    const result = await onUpdateBusiness({
       ...business,
       bookingConfig: nextConfig,
     });
+    if (result && result.ok === false) {
+      setConfig(prevConfig);
+      setSaveBanner(
+        result.error || 'No se pudo guardar la configuración de agenda en el servidor.',
+      );
+      return;
+    }
     setSaveBanner(message);
     window.setTimeout(() => setSaveBanner(null), 3500);
   };
@@ -164,31 +179,55 @@ export const AppointmentManagerPanel: React.FC<AppointmentManagerPanelProps> = (
     return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
   };
 
-  const handleAcceptAppointment = (apt: AppointmentRecord) => {
+  const handleAcceptAppointment = async (apt: AppointmentRecord) => {
     const updated: AppointmentRecord = {
       ...apt,
       status: 'confirmada',
       updatedAt: new Date().toISOString(),
     };
-    onUpdateAppointment(updated);
+    const result = await onUpdateAppointment(updated);
+    if (result && result.ok === false) {
+      setSaveBanner(
+        result.error || 'No se pudo confirmar la cita en el servidor.',
+      );
+      return;
+    }
+    setSaveBanner('Cita confirmada y guardada en el servidor.');
+    window.setTimeout(() => setSaveBanner(null), 3500);
   };
 
-  const handleCancelAppointment = (apt: AppointmentRecord) => {
+  const handleCancelAppointment = async (apt: AppointmentRecord) => {
     const updated: AppointmentRecord = {
       ...apt,
       status: 'cancelada',
       updatedAt: new Date().toISOString(),
     };
-    onUpdateAppointment(updated);
+    const result = await onUpdateAppointment(updated);
+    if (result && result.ok === false) {
+      setSaveBanner(
+        result.error || 'No se pudo cancelar la cita en el servidor.',
+      );
+      return;
+    }
+    setSaveBanner('Cita cancelada y guardada en el servidor.');
+    window.setTimeout(() => setSaveBanner(null), 3500);
   };
 
-  const handleCompleteAppointment = (apt: AppointmentRecord) => {
+  const handleCompleteAppointment = async (apt: AppointmentRecord) => {
     const updated: AppointmentRecord = {
       ...apt,
       status: 'completada',
       updatedAt: new Date().toISOString(),
     };
-    onUpdateAppointment(updated);
+    const result = await onUpdateAppointment(updated);
+    if (result && result.ok === false) {
+      setSaveBanner(
+        result.error || 'No se pudo marcar la cita como completada en el servidor.',
+      );
+      return;
+    }
+    setSaveBanner('Cita marcada como completada.');
+    window.setTimeout(() => setSaveBanner(null), 3500);
   };
 
   const handleStartReschedule = (apt: AppointmentRecord) => {
@@ -198,7 +237,7 @@ export const AppointmentManagerPanel: React.FC<AppointmentManagerPanelProps> = (
     setRescheduleNote('');
   };
 
-  const handleSaveReschedule = (apt: AppointmentRecord) => {
+  const handleSaveReschedule = async (apt: AppointmentRecord) => {
     const [hStr, mStr] = rescheduleTime.split(':');
     const startMin = Number(hStr) * 60 + Number(mStr);
     const endMin = startMin + (apt.durationMinutes || 45);
@@ -213,7 +252,13 @@ export const AppointmentManagerPanel: React.FC<AppointmentManagerPanelProps> = (
       merchantNotes: rescheduleNote.trim() || apt.merchantNotes,
       updatedAt: new Date().toISOString(),
     };
-    onUpdateAppointment(updated);
+    const result = await onUpdateAppointment(updated);
+    if (result && result.ok === false) {
+      setSaveBanner(
+        result.error || 'No se pudo reprogramar la cita en el servidor.',
+      );
+      return;
+    }
     setReschedulingId(null);
   };
 

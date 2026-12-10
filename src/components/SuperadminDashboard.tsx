@@ -207,56 +207,121 @@ interface SuperadminDashboardProps {
   ratings: BusinessRating[];
   auditLogs: AdminAuditLog[];
   auditSettings?: AuditSettingsConfig;
-  onSaveAuditSettings?: (next: AuditSettingsConfig) => void;
-  onForceBusinessPlan: (businessId: string, plan: BusinessPlan) => void;
+  onSaveAuditSettings?: (
+    next: AuditSettingsConfig,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onForceBusinessPlan: (
+    businessId: string,
+    plan: BusinessPlan,
+  ) => Promise<{ ok: boolean; error?: string; merchant?: BusinessRecord } | void> | void;
   onBulkForceBusinessPlan?: (
     businessIds: string[],
     plan: BusinessPlan,
-  ) => void;
+  ) => Promise<boolean | void> | void;
   onSetBusinessPublicStatus: (
     businessId: string,
     status: BusinessPublicStatus,
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string; merchant?: BusinessRecord } | void> | void;
   onBulkSetBusinessPublicStatus?: (
     businessIds: string[],
     status: BusinessPublicStatus,
-  ) => void;
-  onApproveBusinessFormal?: (businessId: string, note?: string) => void;
-  onApproveBusinessTraditional?: (businessId: string, note?: string) => void;
-  onRejectBusinessKyb?: (businessId: string, reason: string) => void;
-  onSuspendBusinessKyb?: (businessId: string, reason?: string) => void;
+  ) => Promise<boolean | void> | void;
+  onApproveBusinessFormal?: (
+    businessId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onApproveBusinessTraditional?: (
+    businessId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onRejectBusinessKyb?: (
+    businessId: string,
+    reason: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSuspendBusinessKyb?: (
+    businessId: string,
+    reason?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onValidateAndPublishPendingBusiness?: (businessId: string) => void;
   onDiscardPendingBusiness?: (businessId: string) => void;
-  onAdminUpdateBusiness: (updated: BusinessRecord) => void;
-  onAdminUpdateOwner?: (updatedOwner: OwnerRecord) => void;
+  onAdminUpdateBusiness: (
+    updated: BusinessRecord,
+  ) => Promise<{ ok: boolean; error?: string; merchant?: BusinessRecord } | void> | void;
+  onAdminUpdateOwner?: (
+    updatedOwner: OwnerRecord,
+    businessId?: string,
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    owner?: OwnerRecord;
+    merchant?: BusinessRecord;
+  } | void> | void;
   onAdminAssignIndividualOwner?: (
     businessId: string,
     newOwner: OwnerRecord,
-  ) => void;
-  onAdminGenerateLaunchOwners?: (businessIds?: string[]) => Promise<number> | number;
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    owner?: OwnerRecord;
+    merchant?: BusinessRecord;
+  } | void> | void;
+  onAdminGenerateLaunchOwners?: (
+    businessIds?: string[],
+  ) =>
+    | Promise<
+        | {
+            ok: boolean;
+            count: number;
+            createdOwners: OwnerRecord[];
+            error?: string;
+          }
+        | number
+      >
+    | number;
   onAdminUpdateCourierCredentials?: (
     courierId: string,
     patch: { email: string; telefono: string; password: string },
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string; tempPassword?: string } | void> | void;
   onAdminUpdateBuyerCredentials?: (
     buyerId: string,
     patch: { email?: string; whatsapp: string; password: string },
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string; tempPassword?: string } | void> | void;
   onAdminCreateCourier?: (
     courier: CourierRecord,
   ) => Promise<{ ok: boolean; error?: string }>;
-  onApproveCourier: (courierId: string, note?: string) => void;
-  onRejectCourier?: (courierId: string, note?: string) => void;
-  onSuspendCourier?: (courierId: string, note?: string) => void;
-  onSetCourierTrustLevel?: (courierId: string, level: CourierTrustLevel) => void;
-  onBulkApproveCouriers?: (courierIds: string[]) => void;
-  onVerifyCourierDocsAndBank: (courierId: string) => void;
-  onBulkVerifyCourierDocsAndBank?: (courierIds: string[]) => void;
-  onToggleCourierNetworkStatus: (courierId: string, active: boolean) => void;
+  onApproveCourier: (
+    courierId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onRejectCourier?: (
+    courierId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSuspendCourier?: (
+    courierId: string,
+    note?: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSetCourierTrustLevel?: (
+    courierId: string,
+    level: CourierTrustLevel,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onBulkApproveCouriers?: (
+    courierIds: string[],
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onVerifyCourierDocsAndBank: (
+    courierId: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onBulkVerifyCourierDocsAndBank?: (
+    courierIds: string[],
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onToggleCourierNetworkStatus: (
+    courierId: string,
+    active: boolean,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onBulkToggleCourierNetworkStatus?: (
     courierIds: string[],
     active: boolean,
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onUpdateCourierTransport?: (
     courierId: string,
     transportMode: TransportModeId,
@@ -308,7 +373,9 @@ interface SuperadminDashboardProps {
     | { ok: boolean; message: string };
   wompiConfig?: WompiGatewayConfig;
   wompiTransactions?: WompiTransactionRecord[];
-  onSaveWompiConfig?: (next: WompiGatewayConfig) => void;
+  onSaveWompiConfig?: (
+    next: WompiGatewayConfig,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   adminAuth?: AdminAuthState;
   onUpdateCurrentAdminPassword?: (payload: {
     currentPassword: string;
@@ -582,6 +649,11 @@ export function SuperadminDashboard({
   const [editOwnerPassword, setEditOwnerPassword] = useState('');
   const [showModalOwnerPassword, setShowModalOwnerPassword] = useState(true);
   const [modalCredNotice, setModalCredNotice] = useState<string | null>(null);
+  const [modalSaveError, setModalSaveError] = useState<string | null>(null);
+  const [savingAdminModal, setSavingAdminModal] = useState(false);
+  const [launchBatchSummary, setLaunchBatchSummary] = useState<OwnerRecord[]>(
+    [],
+  );
   const [editNombre, setEditNombre] = useState('');
   const [editSector, setEditSector] = useState<MacroSector>('Gastronomía');
   const [editCategoria, setEditCategoria] = useState('');
@@ -885,12 +957,22 @@ export function SuperadminDashboard({
     }
   };
 
-  const applyBulkBusinessPlan = () => {
+  const applyBulkBusinessPlan = async () => {
     if (selectedBusinessIds.length === 0) return;
     if (onBulkForceBusinessPlan) {
-      onBulkForceBusinessPlan(selectedBusinessIds, bulkBizPlan);
+      const ok = await onBulkForceBusinessPlan(selectedBusinessIds, bulkBizPlan);
+      if (ok === false) {
+        notify('Error: no se pudo guardar el cambio de plan en lote en el servidor.');
+        return;
+      }
     } else {
-      selectedBusinessIds.forEach((id) => onForceBusinessPlan(id, bulkBizPlan));
+      const results = await Promise.all(
+        selectedBusinessIds.map((id) => onForceBusinessPlan(id, bulkBizPlan)),
+      );
+      if (results.some((r) => r && r.ok === false)) {
+        notify('Error: uno o más comercios no pudieron actualizar su plan en el servidor.');
+        return;
+      }
     }
     notify(
       `Plan ${PLAN_LABELS[bulkBizPlan]} asignado en lote a ${selectedBusinessIds.length} comercio(s).`,
@@ -898,14 +980,22 @@ export function SuperadminDashboard({
     setSelectedBusinessIds([]);
   };
 
-  const applyBulkBusinessStatus = (status: BusinessPublicStatus) => {
+  const applyBulkBusinessStatus = async (status: BusinessPublicStatus) => {
     if (selectedBusinessIds.length === 0) return;
     if (onBulkSetBusinessPublicStatus) {
-      onBulkSetBusinessPublicStatus(selectedBusinessIds, status);
+      const ok = await onBulkSetBusinessPublicStatus(selectedBusinessIds, status);
+      if (ok === false) {
+        notify('Error: no se pudo actualizar el estado en lote en el servidor.');
+        return;
+      }
     } else {
-      selectedBusinessIds.forEach((id) =>
-        onSetBusinessPublicStatus(id, status),
+      const results = await Promise.all(
+        selectedBusinessIds.map((id) => onSetBusinessPublicStatus(id, status)),
       );
+      if (results.some((r) => r && r.ok === false)) {
+        notify('Error: uno o más comercios no pudieron actualizar su estado en el servidor.');
+        return;
+      }
     }
     const label =
       status === 'activo'
@@ -947,12 +1037,24 @@ export function SuperadminDashboard({
     }
   };
 
-  const applyBulkApproveCouriers = () => {
+  const applyBulkApproveCouriers = async () => {
     if (selectedCourierIds.length === 0) return;
     if (onBulkApproveCouriers) {
-      onBulkApproveCouriers(selectedCourierIds);
+      const res = await onBulkApproveCouriers(selectedCourierIds);
+      if (res && res.ok === false) {
+        notify(
+          res.error || 'No se pudieron aprobar los mandaderos seleccionados en SQLite.',
+        );
+        return;
+      }
     } else {
-      selectedCourierIds.forEach((id) => onApproveCourier(id));
+      const results = await Promise.all(
+        selectedCourierIds.map((id) => onApproveCourier(id)),
+      );
+      if (results.some((r) => r && r.ok === false)) {
+        notify('Uno o más mandaderos no pudieron ser aprobados en SQLite.');
+        return;
+      }
     }
     notify(
       `${selectedCourierIds.length} mandadero(s) aprobados en Aquí Fue Logística.`,
@@ -960,12 +1062,25 @@ export function SuperadminDashboard({
     setSelectedCourierIds([]);
   };
 
-  const applyBulkVerifyCouriers = () => {
+  const applyBulkVerifyCouriers = async () => {
     if (selectedCourierIds.length === 0) return;
     if (onBulkVerifyCourierDocsAndBank) {
-      onBulkVerifyCourierDocsAndBank(selectedCourierIds);
+      const res = await onBulkVerifyCourierDocsAndBank(selectedCourierIds);
+      if (res && res.ok === false) {
+        notify(
+          res.error ||
+            'No se pudieron verificar documentos y cuentas en el servidor SQLite.',
+        );
+        return;
+      }
     } else {
-      selectedCourierIds.forEach((id) => onVerifyCourierDocsAndBank(id));
+      const results = await Promise.all(
+        selectedCourierIds.map((id) => onVerifyCourierDocsAndBank(id)),
+      );
+      if (results.some((r) => r && r.ok === false)) {
+        notify('Uno o más mandaderos no pudieron verificarse en SQLite.');
+        return;
+      }
     }
     notify(
       `Documentos y cuentas bancarias verificados para ${selectedCourierIds.length} mandadero(s).`,
@@ -973,14 +1088,30 @@ export function SuperadminDashboard({
     setSelectedCourierIds([]);
   };
 
-  const applyBulkToggleCourierStatus = (active: boolean) => {
+  const applyBulkToggleCourierStatus = async (active: boolean) => {
     if (selectedCourierIds.length === 0) return;
     if (onBulkToggleCourierNetworkStatus) {
-      onBulkToggleCourierNetworkStatus(selectedCourierIds, active);
-    } else {
-      selectedCourierIds.forEach((id) =>
-        onToggleCourierNetworkStatus(id, active),
+      const res = await onBulkToggleCourierNetworkStatus(
+        selectedCourierIds,
+        active,
       );
+      if (res && res.ok === false) {
+        notify(
+          res.error ||
+            'No se pudo actualizar el estado operativo en lote en SQLite.',
+        );
+        return;
+      }
+    } else {
+      const results = await Promise.all(
+        selectedCourierIds.map((id) =>
+          onToggleCourierNetworkStatus(id, active),
+        ),
+      );
+      if (results.some((r) => r && r.ok === false)) {
+        notify('Uno o más mandaderos no pudieron actualizarse en SQLite.');
+        return;
+      }
     }
     notify(
       `${selectedCourierIds.length} mandadero(s) ${
@@ -1636,8 +1767,10 @@ export function SuperadminDashboard({
     setNewProdPhoto('');
   };
 
-  const handleAssignDedicatedOwnerInModal = () => {
+  const handleAssignDedicatedOwnerInModal = async () => {
     if (!editingBiz || !onAdminAssignIndividualOwner) return;
+    setModalSaveError(null);
+    setModalCredNotice(null);
     const rawDigits = editTelefono.replace(/\D/g, '');
     const cleanPhone =
       rawDigits.length >= 10
@@ -1654,45 +1787,83 @@ export function SuperadminDashboard({
       email: nextEmail,
       password: nextPassword,
     };
-    onAdminAssignIndividualOwner(editingBiz.id, newOwner);
-    setEditingBiz((prev) => (prev ? { ...prev, ownerId: newOwner.id } : null));
-    setEditOwnerNombre(newOwner.nombre);
-    setEditOwnerEmail(newOwner.email);
-    setEditOwnerTelefono(newOwner.telefono);
-    setEditOwnerPassword(newOwner.password);
+    const res = await onAdminAssignIndividualOwner(editingBiz.id, newOwner);
+    if (res && res.ok === false) {
+      const errMsg =
+        res.error ||
+        'No se pudo crear el acceso propio en el servidor SQLite.';
+      setModalSaveError(errMsg);
+      notify(errMsg);
+      return;
+    }
+    const savedOwner = res?.owner ?? newOwner;
+    const savedPassword = savedOwner.password || nextPassword;
+    setEditingBiz((prev) =>
+      prev
+        ? res?.merchant
+          ? { ...prev, ...res.merchant }
+          : { ...prev, ownerId: savedOwner.id }
+        : null,
+    );
+    setEditOwnerNombre(savedOwner.nombre);
+    setEditOwnerEmail(savedOwner.email);
+    setEditOwnerTelefono(savedOwner.telefono);
+    setEditOwnerPassword(savedPassword);
     setShowModalOwnerPassword(true);
     setModalCredNotice(
-      `Acceso propio creado para "${editingBiz.nombre}": ${newOwner.email} / ${newOwner.password}`,
+      `Acceso guardado en SQLite para "${editingBiz.nombre}": ${savedOwner.email} / ${savedPassword}`,
     );
     notify(
-      `Acceso propio generado para "${editingBiz.nombre}" (${newOwner.email}).`,
+      `Acceso propio guardado en SQLite para "${editingBiz.nombre}" (${savedOwner.email}).`,
     );
   };
 
-  const handleSaveModalOwnerCredentials = () => {
+  const handleSaveModalOwnerCredentials = async () => {
     if (!editingBiz) return;
+    setModalSaveError(null);
+    setModalCredNotice(null);
     const linkedOwner = ownerMap.get(editingBiz.ownerId);
-    const trimmedEmail = editOwnerEmail.trim();
+    const trimmedEmail = editOwnerEmail.trim().toLowerCase();
     const trimmedPassword = editOwnerPassword.trim();
     if (!trimmedEmail || !trimmedPassword) {
-      setModalCredNotice(
-        'Ingresa un correo/usuario y una contraseña válida antes de guardar.',
+      setModalSaveError(
+        'Ingresa un correo/usuario y una contraseña válida (mínimo 6 caracteres) antes de guardar.',
       );
       return;
     }
 
     if (linkedOwner && onAdminUpdateOwner) {
-      onAdminUpdateOwner({
-        ...linkedOwner,
-        nombre: editOwnerNombre.trim() || linkedOwner.nombre,
-        email: trimmedEmail,
-        telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
-        password: trimmedPassword,
-      });
-      setModalCredNotice(
-        `Credenciales actualizadas para ${trimmedEmail}. Ya puedes copiar o enviar la clave.`,
+      const res = await onAdminUpdateOwner(
+        {
+          ...linkedOwner,
+          nombre: editOwnerNombre.trim() || linkedOwner.nombre,
+          email: trimmedEmail,
+          telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
+          password: trimmedPassword,
+        },
+        editingBiz.id,
       );
-      notify(`Contraseña de "${trimmedEmail}" actualizada correctamente.`);
+      if (res && res.ok === false) {
+        const errMsg =
+          res.error ||
+          'No se pudieron guardar las credenciales del comerciante en SQLite.';
+        setModalSaveError(errMsg);
+        notify(errMsg);
+        return;
+      }
+      const savedOwner = res?.owner;
+      const shownEmail = savedOwner?.email || trimmedEmail;
+      const shownPass = savedOwner?.password || trimmedPassword;
+      if (res?.merchant) {
+        setEditingBiz((prev) => (prev ? { ...prev, ...res.merchant! } : null));
+      }
+      setEditOwnerEmail(shownEmail);
+      setEditOwnerPassword(shownPass);
+      setShowModalOwnerPassword(true);
+      setModalCredNotice(
+        `Credenciales guardadas en SQLite: ${shownEmail} / ${shownPass}. Ya puedes copiar o enviar la clave.`,
+      );
+      notify(`Credenciales de "${shownEmail}" guardadas en SQLite.`);
     } else if (onAdminAssignIndividualOwner) {
       const created: OwnerRecord = {
         id: `owner-biz-${editingBiz.id}-${Date.now().toString().slice(-4)}`,
@@ -1701,12 +1872,31 @@ export function SuperadminDashboard({
         email: trimmedEmail,
         password: trimmedPassword,
       };
-      onAdminAssignIndividualOwner(editingBiz.id, created);
-      setEditingBiz((prev) => (prev ? { ...prev, ownerId: created.id } : null));
-      setModalCredNotice(
-        `Acceso creado y asignado a "${editingBiz.nombre}": ${trimmedEmail}.`,
+      const res = await onAdminAssignIndividualOwner(editingBiz.id, created);
+      if (res && res.ok === false) {
+        const errMsg =
+          res.error ||
+          'No se pudo crear y asignar el acceso en SQLite.';
+        setModalSaveError(errMsg);
+        notify(errMsg);
+        return;
+      }
+      const savedOwner = res?.owner ?? created;
+      const shownPass = savedOwner.password || trimmedPassword;
+      setEditingBiz((prev) =>
+        prev
+          ? res?.merchant
+            ? { ...prev, ...res.merchant }
+            : { ...prev, ownerId: savedOwner.id }
+          : null,
       );
-      notify(`Acceso propio guardado para "${editingBiz.nombre}".`);
+      setEditOwnerEmail(savedOwner.email);
+      setEditOwnerPassword(shownPass);
+      setShowModalOwnerPassword(true);
+      setModalCredNotice(
+        `Acceso creado en SQLite para "${editingBiz.nombre}": ${savedOwner.email} / ${shownPass}.`,
+      );
+      notify(`Acceso propio guardado en SQLite para "${editingBiz.nombre}".`);
     }
   };
 
@@ -1795,9 +1985,10 @@ export function SuperadminDashboard({
     setNewProdPhoto('');
   };
 
-  const handleSaveAdminEdit = (e: FormEvent) => {
+  const handleSaveAdminEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingBiz) return;
+    if (!editingBiz || savingAdminModal) return;
+    setModalSaveError(null);
     const parsedLat = Number(editLat);
     const parsedLng = Number(editLng);
     const baseCoords = getBusinessCoordinates(editingBiz);
@@ -1840,36 +2031,60 @@ export function SuperadminDashboard({
         web: editWeb.trim() || undefined,
       },
     };
-    onAdminUpdateBusiness(updated);
 
-    const linkedOwner = ownerMap.get(editingBiz.ownerId);
-    if (
-      linkedOwner &&
-      onAdminUpdateOwner &&
-      editOwnerEmail.trim() &&
-      editOwnerPassword.trim()
-    ) {
-      const nextOwner: OwnerRecord = {
-        ...linkedOwner,
-        nombre: editOwnerNombre.trim() || linkedOwner.nombre,
-        email: editOwnerEmail.trim(),
-        telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
-        password: editOwnerPassword.trim(),
-      };
-      if (
-        nextOwner.nombre !== linkedOwner.nombre ||
-        nextOwner.email !== linkedOwner.email ||
-        nextOwner.telefono !== linkedOwner.telefono ||
-        nextOwner.password !== linkedOwner.password
-      ) {
-        onAdminUpdateOwner(nextOwner);
+    setSavingAdminModal(true);
+    try {
+      const bizRes = await onAdminUpdateBusiness(updated);
+      if (bizRes && bizRes.ok === false) {
+        if (bizRes.merchant) {
+          setEditingBiz((prev) =>
+            prev ? { ...prev, version: bizRes.merchant!.version } : null,
+          );
+        }
+        const errMsg =
+          bizRes.error ||
+          'No se pudieron guardar los cambios del comercio en SQLite.';
+        setModalSaveError(errMsg);
+        notify(errMsg);
+        return;
       }
-    }
 
-    notify(
-      `Comercio "${updated.nombre}" y sus credenciales actualizados globalmente.`,
-    );
-    setEditingBiz(null);
+      const linkedOwner = ownerMap.get(editingBiz.ownerId);
+      const trimmedEmail = editOwnerEmail.trim().toLowerCase();
+      const trimmedPass = editOwnerPassword.trim();
+      if (linkedOwner && onAdminUpdateOwner && trimmedEmail && trimmedPass) {
+        const nextOwner: OwnerRecord = {
+          ...linkedOwner,
+          nombre: editOwnerNombre.trim() || linkedOwner.nombre,
+          email: trimmedEmail,
+          telefono: editOwnerTelefono.trim() || linkedOwner.telefono,
+          password: trimmedPass,
+        };
+        if (
+          nextOwner.nombre !== linkedOwner.nombre ||
+          nextOwner.email !== linkedOwner.email ||
+          nextOwner.telefono !== linkedOwner.telefono ||
+          nextOwner.password !== linkedOwner.password
+        ) {
+          const credRes = await onAdminUpdateOwner(nextOwner, updated.id);
+          if (credRes && credRes.ok === false) {
+            const errMsg =
+              credRes.error ||
+              'El comercio se guardó, pero falló la actualización de credenciales en SQLite.';
+            setModalSaveError(errMsg);
+            notify(errMsg);
+            return;
+          }
+        }
+      }
+
+      notify(
+        `Comercio "${updated.nombre}" y sus credenciales guardados en SQLite.`,
+      );
+      setEditingBiz(null);
+    } finally {
+      setSavingAdminModal(false);
+    }
   };
 
   const rbac = useMemo(
@@ -3430,9 +3645,16 @@ export function SuperadminDashboard({
                           <select
                             aria-label={`Cambiar plan de ${biz.nombre}`}
                             value={biz.plan}
-                            onChange={(e) => {
+                            onChange={async (e) => {
                               const nextPlan = e.target.value as BusinessPlan;
-                              onForceBusinessPlan(biz.id, nextPlan);
+                              const res = await onForceBusinessPlan(biz.id, nextPlan);
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo cambiar el plan de "${biz.nombre}" en el servidor.`,
+                                );
+                                return;
+                              }
                               notify(
                                 `Membresía de "${biz.nombre}" cambiada a ${PLAN_LABELS[nextPlan]} sin cobro de pasarela.`,
                               );
@@ -3453,8 +3675,15 @@ export function SuperadminDashboard({
                         >
                           <button
                             type="button"
-                            onClick={() => {
-                              onSetBusinessPublicStatus(biz.id, 'activo');
+                            onClick={async () => {
+                              const res = await onSetBusinessPublicStatus(biz.id, 'activo');
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo activar "${biz.nombre}" en el servidor.`,
+                                );
+                                return;
+                              }
                               notify(`"${biz.nombre}" activado en el directorio.`);
                             }}
                             className={`px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
@@ -3468,8 +3697,15 @@ export function SuperadminDashboard({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              onSetBusinessPublicStatus(biz.id, 'suspendido');
+                            onClick={async () => {
+                              const res = await onSetBusinessPublicStatus(biz.id, 'suspendido');
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo suspender "${biz.nombre}" en el servidor.`,
+                                );
+                                return;
+                              }
                               notify(
                                 `"${biz.nombre}" suspendido temporalmente.`,
                               );
@@ -3488,8 +3724,15 @@ export function SuperadminDashboard({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              onSetBusinessPublicStatus(biz.id, 'oculto');
+                            onClick={async () => {
+                              const res = await onSetBusinessPublicStatus(biz.id, 'oculto');
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo ocultar "${biz.nombre}" en el servidor.`,
+                                );
+                                return;
+                              }
                               notify(
                                 `"${biz.nombre}" ocultado del directorio público.`,
                               );
@@ -4109,21 +4352,51 @@ export function SuperadminDashboard({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      if (!draft.password.trim()) return;
-                                      onAdminUpdateCourierCredentials?.(
-                                        courier.id,
-                                        {
-                                          email:
-                                            draft.email.trim() || courier.email,
-                                          telefono:
-                                            draft.telefono.trim() ||
-                                            courier.telefono,
-                                          password: draft.password.trim(),
+                                    onClick={async () => {
+                                      const nextPass = draft.password.trim();
+                                      if (!nextPass) {
+                                        notify(
+                                          'Ingresa o genera una contraseña antes de guardar.',
+                                        );
+                                        return;
+                                      }
+                                      const nextEmail = (
+                                        draft.email.trim() || courier.email
+                                      ).toLowerCase();
+                                      const nextPhone =
+                                        draft.telefono.trim() || courier.telefono;
+                                      const res =
+                                        await onAdminUpdateCourierCredentials?.(
+                                          courier.id,
+                                          {
+                                            email: nextEmail,
+                                            telefono: nextPhone,
+                                            password: nextPass,
+                                          },
+                                        );
+                                      if (res && res.ok === false) {
+                                        notify(
+                                          res.error ||
+                                            'No se pudieron guardar las credenciales del mandadero en SQLite.',
+                                        );
+                                        return;
+                                      }
+                                      const finalPass =
+                                        res?.tempPassword || nextPass;
+                                      setCourierDrafts((prev) => ({
+                                        ...prev,
+                                        [courier.id]: {
+                                          email: nextEmail,
+                                          telefono: nextPhone,
+                                          password: finalPass,
                                         },
-                                      );
+                                      }));
+                                      setRevealedPasswords((prev) => ({
+                                        ...prev,
+                                        [keyId]: true,
+                                      }));
                                       notify(
-                                        `Credenciales de mandadero "${courier.nombre}" actualizadas.`,
+                                        `Credenciales de mandadero "${courier.nombre}" guardadas en SQLite (${nextEmail} / ${finalPass}).`,
                                       );
                                     }}
                                     className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
@@ -4205,14 +4478,21 @@ export function SuperadminDashboard({
                         {modStatus !== 'aprobado' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              onApproveCourier(courier.id);
+                            onClick={async () => {
+                              const res = await onApproveCourier(courier.id);
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo aprobar a "${courier.nombre}" en SQLite.`,
+                                );
+                                return;
+                              }
                               const privateUrl =
                                 typeof window !== 'undefined'
                                   ? `${window.location.origin}/?acceso=mandadero`
                                   : 'https://atennto.co/?acceso=mandadero';
                               notify(
-                                `Mandadero "${courier.nombre}" aprobado. Usa "Copiar enlace privado de acceso" (${privateUrl}) para enviárselo por WhatsApp.`,
+                                `Mandadero "${courier.nombre}" aprobado en SQLite. Usa "Copiar enlace privado de acceso" (${privateUrl}) para enviárselo por WhatsApp.`,
                               );
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold min-h-[38px]"
@@ -4225,10 +4505,17 @@ export function SuperadminDashboard({
                         {(!courier.docsVerified || !courier.bankVerified) && (
                           <button
                             type="button"
-                            onClick={() => {
-                              onVerifyCourierDocsAndBank(courier.id);
+                            onClick={async () => {
+                              const res = await onVerifyCourierDocsAndBank(courier.id);
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo verificar documentación de "${courier.nombre}" en SQLite.`,
+                                );
+                                return;
+                              }
                               notify(
-                                `Documentos y cuenta bancaria de "${courier.nombre}" verificados.`,
+                                `Documentos y cuenta bancaria de "${courier.nombre}" verificados en SQLite.`,
                               );
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1D3557] hover:bg-[#162944] text-white text-xs font-semibold min-h-[38px]"
@@ -4244,8 +4531,18 @@ export function SuperadminDashboard({
                         {modStatus !== 'desactivado' ? (
                           <button
                             type="button"
-                            onClick={() => {
-                              onToggleCourierNetworkStatus(courier.id, false);
+                            onClick={async () => {
+                              const res = await onToggleCourierNetworkStatus(
+                                courier.id,
+                                false,
+                              );
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo desactivar a "${courier.nombre}" en SQLite.`,
+                                );
+                                return;
+                              }
                               notify(
                                 `Mandadero "${courier.nombre}" desactivado de la red.`,
                               );
@@ -4258,8 +4555,18 @@ export function SuperadminDashboard({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              onToggleCourierNetworkStatus(courier.id, true);
+                            onClick={async () => {
+                              const res = await onToggleCourierNetworkStatus(
+                                courier.id,
+                                true,
+                              );
+                              if (res && res.ok === false) {
+                                notify(
+                                  res.error ||
+                                    `No se pudo reactivar a "${courier.nombre}" en SQLite.`,
+                                );
+                                return;
+                              }
                               notify(
                                 `Mandadero "${courier.nombre}" reactivado en la red.`,
                               );
@@ -4559,21 +4866,52 @@ export function SuperadminDashboard({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        if (!draft.password.trim()) return;
-                                        onAdminUpdateBuyerCredentials?.(
-                                          buyer.id,
-                                          {
-                                            email:
-                                              draft.email.trim() || undefined,
-                                            whatsapp:
-                                              draft.whatsapp.trim() ||
-                                              buyer.whatsapp,
-                                            password: draft.password.trim(),
+                                      onClick={async () => {
+                                        const nextPass = draft.password.trim();
+                                        if (!nextPass) {
+                                          notify(
+                                            'Ingresa o genera una contraseña antes de guardar.',
+                                          );
+                                          return;
+                                        }
+                                        const nextEmail = draft.email
+                                          .trim()
+                                          .toLowerCase();
+                                        const nextWa =
+                                          draft.whatsapp.trim() ||
+                                          buyer.whatsapp;
+                                        const res =
+                                          await onAdminUpdateBuyerCredentials?.(
+                                            buyer.id,
+                                            {
+                                              email: nextEmail || undefined,
+                                              whatsapp: nextWa,
+                                              password: nextPass,
+                                            },
+                                          );
+                                        if (res && res.ok === false) {
+                                          notify(
+                                            res.error ||
+                                              'No se pudieron guardar las credenciales del comprador en SQLite.',
+                                          );
+                                          return;
+                                        }
+                                        const finalPass =
+                                          res?.tempPassword || nextPass;
+                                        setBuyerDrafts((prev) => ({
+                                          ...prev,
+                                          [buyer.id]: {
+                                            email: nextEmail,
+                                            whatsapp: nextWa,
+                                            password: finalPass,
                                           },
-                                        );
+                                        }));
+                                        setRevealedPasswords((prev) => ({
+                                          ...prev,
+                                          [keyId]: true,
+                                        }));
                                         notify(
-                                          `Contraseña del comprador "${buyer.nombre}" actualizada.`,
+                                          `Contraseña del comprador "${buyer.nombre}" guardada en SQLite (${nextEmail || nextWa} / ${finalPass}).`,
                                         );
                                       }}
                                       className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
@@ -4678,17 +5016,59 @@ export function SuperadminDashboard({
                   {sharedBusinessesCount > 0 && onAdminGenerateLaunchOwners && (
                     <button
                       type="button"
-                      onClick={() => {
-                        void Promise.resolve(onAdminGenerateLaunchOwners()).then(
-                          (created) => {
-                            if (created > 0) {
-                              setOwnerLimit((prev) => Math.max(prev, 50));
-                              notify(
-                                `Se generaron y sincronizaron en SQLite ${created} accesos individuales con contraseña única para los comercios precargados listos para entregar en lanzamiento.`,
-                              );
-                            }
-                          },
+                      onClick={async () => {
+                        const rawResult = await Promise.resolve(
+                          onAdminGenerateLaunchOwners(),
                         );
+                        if (typeof rawResult === 'number') {
+                          if (rawResult > 0) {
+                            setOwnerLimit((prev) => Math.max(prev, 50));
+                            notify(
+                              `Se generaron y sincronizaron en SQLite ${rawResult} accesos individuales para los comercios precargados.`,
+                            );
+                          }
+                          return;
+                        }
+                        if (!rawResult.ok) {
+                          notify(
+                            rawResult.error ||
+                              'No se pudieron generar los accesos de lanzamiento en SQLite.',
+                          );
+                          return;
+                        }
+                        if (rawResult.count > 0) {
+                          setOwnerLimit((prev) => Math.max(prev, 50));
+                          setLaunchBatchSummary(rawResult.createdOwners);
+                          setOwnerDrafts((prev) => {
+                            const next = { ...prev };
+                            rawResult.createdOwners.forEach((o) => {
+                              next[o.id] = {
+                                nombre: o.nombre,
+                                email: o.email,
+                                telefono: o.telefono,
+                                password: o.password,
+                              };
+                            });
+                            return next;
+                          });
+                          setRevealedPasswords((prev) => {
+                            const next = { ...prev };
+                            rawResult.createdOwners.forEach((o) => {
+                              next[`owner:${o.id}`] = true;
+                            });
+                            return next;
+                          });
+                          setOpenCredentialPanels((prev) => {
+                            const next = { ...prev };
+                            rawResult.createdOwners.forEach((o) => {
+                              next[`owner:${o.id}`] = true;
+                            });
+                            return next;
+                          });
+                          notify(
+                            `Se generaron y guardaron en SQLite ${rawResult.count} accesos individuales con contraseña visible listos para copiar y entregar.`,
+                          );
+                        }
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs font-semibold min-h-[38px]"
                     >
@@ -4711,7 +5091,9 @@ export function SuperadminDashboard({
                         )
                           .map((b) => b.nombre)
                           .join(' | ');
-                        return `${linked || 'Sin local'};${owner.nombre};${owner.email};${owner.telefono};${owner.password}`;
+                        const draftPass =
+                          ownerDrafts[owner.id]?.password || owner.password;
+                        return `${linked || 'Sin local'};${owner.nombre};${owner.email};${owner.telefono};${draftPass}`;
                       });
                       copyToClipboard(
                         [header, ...lines].join('\n'),
@@ -4725,6 +5107,73 @@ export function SuperadminDashboard({
                   </button>
                 </div>
               </div>
+
+              {launchBatchSummary.length > 0 && (
+                <div className="bg-emerald-50 border border-[#1B4332]/30 rounded-xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs sm:text-sm font-bold text-[#1B4332]">
+                      Claves recién generadas en SQLite ({launchBatchSummary.length}) — cópialas ahora para entregarlas:
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = launchBatchSummary
+                            .map(
+                              (o) =>
+                                `${o.nombre} | Correo: ${o.email} | Clave: ${o.password}`,
+                            )
+                            .join('\n');
+                          copyToClipboard(
+                            text,
+                            `${launchBatchSummary.length} credencial(es) recién generadas copiadas al portapapeles.`,
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-semibold"
+                      >
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copiar todas</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLaunchBatchSummary([])}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Ocultar resumen
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-emerald-200/70 bg-white border border-emerald-200 rounded-lg">
+                    {launchBatchSummary.map((o) => (
+                      <div
+                        key={o.id}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="font-semibold text-[#1D3557]">
+                          {o.nombre}
+                        </span>
+                        <span className="font-mono text-slate-700">
+                          {o.email} ·{' '}
+                          <strong className="text-[#6B1724]">{o.password}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyToClipboard(
+                              `Titular: ${o.nombre}\nCorreo: ${o.email}\nContraseña: ${o.password}`,
+                              `Credenciales de "${o.nombre}" copiadas.`,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 hover:bg-slate-100 text-[11px] font-semibold text-[#1D3557]"
+                        >
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                          <span>Copiar</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="relative flex-1">
@@ -4967,23 +5416,53 @@ export function SuperadminDashboard({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (
-                                  !draft.email.trim() ||
-                                  !draft.password.trim()
-                                ) {
+                              onClick={async () => {
+                                const nextEmail = draft.email.trim().toLowerCase();
+                                const nextPass = draft.password.trim();
+                                if (!nextEmail || !nextPass) {
+                                  notify(
+                                    'Ingresa correo y contraseña (mínimo 6 caracteres) antes de guardar.',
+                                  );
                                   return;
                                 }
-                                onAdminUpdateOwner?.({
-                                  ...owner,
-                                  nombre: draft.nombre.trim() || owner.nombre,
-                                  email: draft.email.trim(),
-                                  telefono:
-                                    draft.telefono.trim() || owner.telefono,
-                                  password: draft.password.trim(),
-                                });
+                                const res = await onAdminUpdateOwner?.(
+                                  {
+                                    ...owner,
+                                    nombre: draft.nombre.trim() || owner.nombre,
+                                    email: nextEmail,
+                                    telefono:
+                                      draft.telefono.trim() || owner.telefono,
+                                    password: nextPass,
+                                  },
+                                  linkedBusinesses[0]?.id,
+                                );
+                                if (res && res.ok === false) {
+                                  notify(
+                                    res.error ||
+                                      'No se pudieron guardar las credenciales en SQLite.',
+                                  );
+                                  return;
+                                }
+                                const finalPass =
+                                  res?.owner?.password || nextPass;
+                                const finalEmail =
+                                  res?.owner?.email || nextEmail;
+                                setOwnerDrafts((prev) => ({
+                                  ...prev,
+                                  [owner.id]: {
+                                    nombre: draft.nombre.trim() || owner.nombre,
+                                    email: finalEmail,
+                                    telefono:
+                                      draft.telefono.trim() || owner.telefono,
+                                    password: finalPass,
+                                  },
+                                }));
+                                setRevealedPasswords((prev) => ({
+                                  ...prev,
+                                  [keyId]: true,
+                                }));
                                 notify(
-                                  `Credenciales de "${draft.email.trim()}" guardadas.`,
+                                  `Credenciales de "${finalEmail}" guardadas en SQLite (clave: ${finalPass}).`,
                                 );
                               }}
                               className="px-2.5 py-1 rounded bg-[#1D3557] hover:bg-[#162944] text-white font-semibold"
@@ -5999,25 +6478,53 @@ export function SuperadminDashboard({
           <MerchantKybAuditPanel
             businesses={businesses}
             owners={owners}
-            onApproveFormal={(bizId, note) => {
-              onApproveBusinessFormal?.(bizId, note);
+            onApproveFormal={async (bizId, note) => {
+              const res = await onApproveBusinessFormal?.(bizId, note);
+              if (res && res.ok === false) {
+                notify(
+                  res.error ||
+                    'No se pudo aprobar el comercio formal en el servidor SQLite.',
+                );
+                return;
+              }
               notify(
-                'Comercio aprobado como Negocio Formal · Sello "Empresa Registrada" activado.',
+                'Comercio aprobado como Negocio Formal · Sello "Empresa Registrada" activado en SQLite.',
               );
             }}
-            onApproveTraditional={(bizId, note) => {
-              onApproveBusinessTraditional?.(bizId, note);
+            onApproveTraditional={async (bizId, note) => {
+              const res = await onApproveBusinessTraditional?.(bizId, note);
+              if (res && res.ok === false) {
+                notify(
+                  res.error ||
+                    'No se pudo aprobar el comercio tradicional en el servidor SQLite.',
+                );
+                return;
+              }
               notify(
-                'Comercio aprobado como Comercio Tradicional · Sello "Tradición de Cisneros" activado.',
+                'Comercio aprobado como Comercio Tradicional · Sello "Tradición de Cisneros" activado en SQLite.',
               );
             }}
-            onRejectBusiness={(bizId, reason) => {
-              onRejectBusinessKyb?.(bizId, reason);
-              notify('Solicitud comercial rechazada y registrada en auditoría.');
+            onRejectBusiness={async (bizId, reason) => {
+              const res = await onRejectBusinessKyb?.(bizId, reason);
+              if (res && res.ok === false) {
+                notify(
+                  res.error ||
+                    'No se pudo rechazar la solicitud comercial en SQLite.',
+                );
+                return;
+              }
+              notify('Solicitud comercial rechazada y registrada en auditoría SQLite.');
             }}
-            onSuspendBusiness={(bizId, reason) => {
-              onSuspendBusinessKyb?.(bizId, reason);
-              notify('Comercio suspendido preventivamente en la red ATENNTO.');
+            onSuspendBusiness={async (bizId, reason) => {
+              const res = await onSuspendBusinessKyb?.(bizId, reason);
+              if (res && res.ok === false) {
+                notify(
+                  res.error ||
+                    'No se pudo suspender el comercio en SQLite.',
+                );
+                return;
+              }
+              notify('Comercio suspendido preventivamente en la red ATENNTO (SQLite).');
             }}
             onPreviewBusiness={onPreviewBusiness}
             onNotify={notify}
@@ -6236,6 +6743,24 @@ export function SuperadminDashboard({
                       </button>
                     )}
                   </div>
+
+                  {modalSaveError && (
+                    <div
+                      role="alert"
+                      className="bg-rose-50 border border-[#6B1724]/30 text-[#6B1724] rounded-lg px-3 py-2 text-xs font-semibold"
+                    >
+                      {modalSaveError}
+                    </div>
+                  )}
+
+                  {modalSaveError && (
+                    <div
+                      role="alert"
+                      className="bg-rose-50 border border-[#6B1724]/30 text-[#6B1724] rounded-lg px-3 py-2 text-xs font-semibold"
+                    >
+                      {modalSaveError}
+                    </div>
+                  )}
 
                   {modalCredNotice && (
                     <div className="bg-emerald-50 border border-[#1B4332]/25 text-[#1B4332] rounded-lg px-3 py-2 text-xs font-semibold">
@@ -6921,19 +7446,34 @@ export function SuperadminDashboard({
               </div>
             </div>
 
+            {modalSaveError && (
+              <div
+                role="alert"
+                className="bg-rose-50 border border-[#6B1724]/30 text-[#6B1724] rounded-lg px-3.5 py-2.5 text-xs font-semibold"
+              >
+                {modalSaveError}
+              </div>
+            )}
+
             <div className="flex flex-wrap justify-end gap-2.5 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setEditingBiz(null)}
+                onClick={() => {
+                  setModalSaveError(null);
+                  setEditingBiz(null);
+                }}
                 className="px-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] text-white text-xs sm:text-sm font-semibold"
+                disabled={savingAdminModal}
+                className="px-5 py-2 rounded-lg bg-[#6B1724] hover:bg-[#58121D] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold"
               >
-                Guardar todos los cambios globales
+                {savingAdminModal
+                  ? 'Guardando en SQLite...'
+                  : 'Guardar todos los cambios globales'}
               </button>
             </div>
           </form>

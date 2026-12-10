@@ -101,28 +101,39 @@ export function LockedFeatureCard({
   );
 }
 
+type ModuleSaveResult = { ok: boolean; error?: string } | void;
+
 /* ---------- TAB: REDES SOCIALES (Parcero+) ---------- */
 export function SocialsTabPanel({
   business,
   onSaveRedes,
 }: {
   business: BusinessRecord;
-  onSaveRedes: (redes: SocialLinks) => void;
+  onSaveRedes: (redes: SocialLinks) => Promise<ModuleSaveResult> | void;
 }) {
   const [instagram, setInstagram] = useState(business.redes?.instagram || '');
   const [facebook, setFacebook] = useState(business.redes?.facebook || '');
   const [tiktok, setTiktok] = useState(business.redes?.tiktok || '');
   const [web, setWeb] = useState(business.redes?.web || '');
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    onSaveRedes({
+    setSaveError(null);
+    setSaved(false);
+    const result = await onSaveRedes({
       instagram: instagram.trim() || undefined,
       facebook: facebook.trim() || undefined,
       tiktok: tiktok.trim() || undefined,
       web: web.trim() || undefined,
     });
+    if (result && result.ok === false) {
+      setSaveError(
+        result.error || 'No se pudieron guardar los enlaces de redes en el servidor.',
+      );
+      return;
+    }
     setSaved(true);
     window.setTimeout(() => setSaved(false), 2600);
   };
@@ -141,6 +152,15 @@ export function SocialsTabPanel({
           para llevar visitantes directo a tus canales.
         </p>
       </div>
+
+      {saveError && (
+        <div
+          role="alert"
+          className="text-xs sm:text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-lg px-4 py-2.5 font-medium"
+        >
+          {saveError}
+        </div>
+      )}
 
       {saved && (
         <div
@@ -242,7 +262,7 @@ export function BrandTabPanel({
   onSaveColors,
 }: {
   business: BusinessRecord;
-  onSaveColors: (colors: BrandColors) => void;
+  onSaveColors: (colors: BrandColors) => Promise<ModuleSaveResult> | void;
 }) {
   const [primary, setPrimary] = useState(
     business.brandColors?.primary || '#6B1724',
@@ -251,10 +271,19 @@ export function BrandTabPanel({
     business.brandColors?.accent || '#1B4332',
   );
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    onSaveColors({ primary, accent });
+    setSaveError(null);
+    setSaved(false);
+    const result = await onSaveColors({ primary, accent });
+    if (result && result.ok === false) {
+      setSaveError(
+        result.error || 'No se pudieron guardar los colores de marca en el servidor.',
+      );
+      return;
+    }
     setSaved(true);
     window.setTimeout(() => setSaved(false), 2600);
   };
@@ -274,6 +303,15 @@ export function BrandTabPanel({
             tu negocio.
           </p>
         </div>
+
+        {saveError && (
+          <div
+            role="alert"
+            className="text-xs sm:text-sm text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-lg px-4 py-2.5 font-medium"
+          >
+            {saveError}
+          </div>
+        )}
 
         {saved && (
           <div
@@ -430,7 +468,7 @@ export function CatalogTabPanel({
   onSaveCatalog,
 }: {
   business: BusinessRecord;
-  onSaveCatalog: (catalog: CatalogItem[]) => void;
+  onSaveCatalog: (catalog: CatalogItem[]) => Promise<ModuleSaveResult> | void;
 }) {
   const items = business.catalog ?? [];
   const [offerType, setOfferType] = useState<'PRODUCTO_FISICO' | 'SERVICIO_CITA'>('PRODUCTO_FISICO');
@@ -461,7 +499,7 @@ export function CatalogTabPanel({
     }
   };
 
-  const handleAddItem = (e: FormEvent) => {
+  const handleAddItem = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -515,7 +553,13 @@ export function CatalogTabPanel({
         : {}),
     };
 
-    onSaveCatalog([newItem, ...items]);
+    const result = await onSaveCatalog([newItem, ...items]);
+    if (result && result.ok === false) {
+      setError(
+        result.error || 'No se pudo guardar el ítem del catálogo en el servidor.',
+      );
+      return;
+    }
     setNombre('');
     setDescripcion('');
     setPrecio('');
@@ -525,8 +569,14 @@ export function CatalogTabPanel({
     setFotos(business.foto ? [business.foto] : []);
   };
 
-  const handleDeleteItem = (id: string) => {
-    onSaveCatalog(items.filter((i) => i.id !== id));
+  const handleDeleteItem = async (id: string) => {
+    setError(null);
+    const result = await onSaveCatalog(items.filter((i) => i.id !== id));
+    if (result && result.ok === false) {
+      setError(
+        result.error || 'No se pudo eliminar el ítem del catálogo en el servidor.',
+      );
+    }
   };
 
   return (
@@ -909,7 +959,7 @@ export function SalesTabPanel({
   omnichannelMessages: OmnichannelMessage[];
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
   onInspectOrderTracker: (orderId: string) => void;
-  onSaveAdHeadline: (headline: string) => void;
+  onSaveAdHeadline: (headline: string) => Promise<ModuleSaveResult> | void;
   onUpdateOmnichannelMessage: (msg: OmnichannelMessage) => void;
   onUpgradeToPadrino: () => void;
 }) {
@@ -936,9 +986,17 @@ export function SalesTabPanel({
     return (b.createdAtTs ?? 0) - (a.createdAtTs ?? 0);
   });
 
-  const handleSaveAd = (e: FormEvent) => {
+  const handleSaveAd = async (e: FormEvent) => {
     e.preventDefault();
-    onSaveAdHeadline(adHeadline.trim());
+    setOmniError(null);
+    setAdSaved(false);
+    const result = await onSaveAdHeadline(adHeadline.trim());
+    if (result && result.ok === false) {
+      setOmniError(
+        result.error || 'No se pudo guardar el mensaje destacado en el servidor.',
+      );
+      return;
+    }
     setAdSaved(true);
     window.setTimeout(() => setAdSaved(false), 2500);
   };
@@ -1379,7 +1437,7 @@ export function ErpTabPanel({
   onSaveErp,
 }: {
   business: BusinessRecord;
-  onSaveErp: (erp: ErpData) => void;
+  onSaveErp: (erp: ErpData) => Promise<ModuleSaveResult> | void;
 }) {
   const erp: ErpData = business.erp ?? {
     staff: [],
@@ -1399,6 +1457,7 @@ export function ErpTabPanel({
   const [accConcept, setAccConcept] = useState('');
   const [accType, setAccType] = useState<'Ingreso' | 'Egreso'>('Ingreso');
   const [accAmount, setAccAmount] = useState('');
+  const [erpError, setErpError] = useState('');
 
   const totalIngresos = erp.accounting
     .filter((a) => a.tipo === 'Ingreso')
@@ -1411,10 +1470,11 @@ export function ErpTabPanel({
   const formatCOP = (val: number) =>
     `$${val.toLocaleString('es-CO')} COP`;
 
-  const handleAddStaff = (e: FormEvent) => {
+  const handleAddStaff = async (e: FormEvent) => {
     e.preventDefault();
     if (staffName.trim().length < 2) return;
-    onSaveErp({
+    setErpError('');
+    const result = await onSaveErp({
       ...erp,
       staff: [
         ...erp.staff,
@@ -1427,14 +1487,19 @@ export function ErpTabPanel({
         },
       ],
     });
+    if (result && result.ok === false) {
+      setErpError(result.error || 'No se pudo guardar el registro de personal en el servidor.');
+      return;
+    }
     setStaffName('');
     setStaffRole('');
   };
 
-  const handleAddInventory = (e: FormEvent) => {
+  const handleAddInventory = async (e: FormEvent) => {
     e.preventDefault();
     if (invName.trim().length < 2) return;
-    onSaveErp({
+    setErpError('');
+    const result = await onSaveErp({
       ...erp,
       inventory: [
         ...erp.inventory,
@@ -1447,11 +1512,16 @@ export function ErpTabPanel({
         },
       ],
     });
+    if (result && result.ok === false) {
+      setErpError(result.error || 'No se pudo guardar el producto en inventario.');
+      return;
+    }
     setInvName('');
   };
 
-  const handleAdjustStock = (id: string, delta: number) => {
-    onSaveErp({
+  const handleAdjustStock = async (id: string, delta: number) => {
+    setErpError('');
+    const result = await onSaveErp({
       ...erp,
       inventory: erp.inventory.map((item) =>
         item.id === id
@@ -1459,13 +1529,17 @@ export function ErpTabPanel({
           : item,
       ),
     });
+    if (result && result.ok === false) {
+      setErpError(result.error || 'No se pudo actualizar el inventario en el servidor.');
+    }
   };
 
-  const handleAddAccounting = (e: FormEvent) => {
+  const handleAddAccounting = async (e: FormEvent) => {
     e.preventDefault();
     const numeric = Number(accAmount);
     if (accConcept.trim().length < 2 || !numeric || numeric <= 0) return;
-    onSaveErp({
+    setErpError('');
+    const result = await onSaveErp({
       ...erp,
       accounting: [
         {
@@ -1478,12 +1552,24 @@ export function ErpTabPanel({
         ...erp.accounting,
       ],
     });
+    if (result && result.ok === false) {
+      setErpError(result.error || 'No se pudo registrar el movimiento contable en el servidor.');
+      return;
+    }
     setAccConcept('');
     setAccAmount('');
   };
 
   return (
     <div className="space-y-6">
+      {erpError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700"
+        >
+          {erpError}
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Total Ingresos</p>

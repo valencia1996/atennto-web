@@ -26,7 +26,9 @@ interface AuditConfigSectionProps {
   auditSettings: AuditSettingsConfig;
   orders: OrderRecord[];
   wompiTransactions: WompiTransactionRecord[];
-  onSaveAuditSettings: (next: AuditSettingsConfig) => void;
+  onSaveAuditSettings: (
+    next: AuditSettingsConfig,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onInspectOrderTracker?: (orderId: string) => void;
   onNotify?: (message: string) => void;
 }
@@ -280,7 +282,7 @@ export function AuditConfigSection({
     setSavedFeedback(null);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (
       !Number.isFinite(parsedThreshold) ||
       parsedThreshold < MIN_SUSPICIOUS_THRESHOLD_COP ||
@@ -297,11 +299,21 @@ export function AuditConfigSection({
       suspiciousThresholdCop: Math.round(parsedThreshold),
     });
 
-    onSaveAuditSettings(normalized);
+    const result = await onSaveAuditSettings(normalized);
+    if (result && result.ok === false) {
+      const errMsg =
+        result.error ||
+        'No se pudo guardar la configuración de auditoría en SQLite.';
+      setValidationError(errMsg);
+      setSavedFeedback(null);
+      onNotify?.(errMsg);
+      return;
+    }
+
     const activeCount = AUDIT_EVENT_ITEMS.filter(
       (item) => normalized.autoLogEvents[item.key],
     ).length;
-    const msg = `Configuración de Auditoría guardada: umbral ${formatCop(normalized.suspiciousThresholdCop)} y ${activeCount}/${AUDIT_EVENT_ITEMS.length} categorías en registro automático.`;
+    const msg = `Configuración de Auditoría guardada en SQLite: umbral ${formatCop(normalized.suspiciousThresholdCop)} y ${activeCount}/${AUDIT_EVENT_ITEMS.length} categorías en registro automático.`;
     setSavedFeedback(msg);
     onNotify?.(msg);
   };

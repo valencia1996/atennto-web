@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   CreditCard,
@@ -23,7 +23,9 @@ import { IS_DEV_SANDBOX } from '../config/brand';
 interface WompiGatewayAdminTabProps {
   config: WompiGatewayConfig;
   transactions: WompiTransactionRecord[];
-  onSaveConfig: (next: WompiGatewayConfig) => void;
+  onSaveConfig: (
+    next: WompiGatewayConfig,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onNotify?: (msg: string) => void;
   readOnly?: boolean;
 }
@@ -50,6 +52,13 @@ export function WompiGatewayAdminTab({
   const [tarifaFija, setTarifaFija] = useState(String(config.tarifaFijaCop));
   const [urlRedireccion, setUrlRedireccion] = useState(config.urlRedireccion);
   const keyEnv = getWompiKeyEnvironment(config.wompiPublicKey);
+
+  useEffect(() => {
+    setPublicKey(config.wompiPublicKey);
+    setComisionPct(String(config.comisionPorcentaje));
+    setTarifaFija(String(config.tarifaFijaCop));
+    setUrlRedireccion(config.urlRedireccion);
+  }, [config]);
 
   const [envFilter, setEnvFilter] = useState<'ALL' | 'REAL' | 'SANDBOX'>('ALL');
   const [statusFilter, setStatusFilter] = useState<
@@ -116,7 +125,7 @@ export function WompiGatewayAdminTab({
     });
   }, [transactions, envFilter, statusFilter, searchQuery]);
 
-  const handleSubmitConfig = (e: FormEvent) => {
+  const handleSubmitConfig = async (e: FormEvent) => {
     e.preventDefault();
     const cleanKey = publicKey.trim();
     if (/^prv_/i.test(cleanKey)) {
@@ -156,9 +165,16 @@ export function WompiGatewayAdminTab({
       tarifaFijaCop: parsedFixed,
     };
     const nextEnv = getWompiKeyEnvironment(cleanKey);
-    onSaveConfig(nextConfig);
+    const result = await onSaveConfig(nextConfig);
+    if (result && result.ok === false) {
+      onNotify?.(
+        result.error ||
+          'No se pudo guardar la configuración de Wompi en SQLite.',
+      );
+      return;
+    }
     onNotify?.(
-      `Pasarela Wompi actualizada (${nextEnv === 'produccion' ? 'Producción' : 'Pruebas oficiales Wompi'} · Comisión ${nextConfig.comisionPorcentaje}% + ${formatCop(nextConfig.tarifaFijaCop)}).`,
+      `Pasarela Wompi guardada en SQLite (${nextEnv === 'produccion' ? 'Producción' : 'Pruebas oficiales Wompi'} · Comisión ${nextConfig.comisionPorcentaje}% + ${formatCop(nextConfig.tarifaFijaCop)}).`,
     );
   };
 

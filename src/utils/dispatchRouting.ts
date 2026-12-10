@@ -43,11 +43,17 @@ export function getOrderBreakdown(order: OrderRecord): OrderFinancialBreakdown {
  * Construye una URL oficial de WhatsApp sanitizando caracteres no numéricos del teléfono.
  */
 export function buildWhatsAppHref(phone: string, message: string): string {
-  const digits = phone.replace(/\D/g, '');
+  const digits = String(phone || '').replace(/\D/g, '');
   const normalizedPhone =
     digits.length === 10 && digits.startsWith('3') ? `57${digits}` : digits;
-  const target = normalizedPhone || ATENNTO_WHATSAPP;
-  return `https://wa.me/${target}?text=${encodeURIComponent(message)}`;
+  const target =
+    normalizedPhone.length >= 7 && normalizedPhone.length <= 15
+      ? normalizedPhone
+      : ATENNTO_WHATSAPP;
+  const cleanMessage = String(message || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .slice(0, 4000);
+  return `https://wa.me/${target}?text=${encodeURIComponent(cleanMessage)}`;
 }
 
 /**

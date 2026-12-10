@@ -488,11 +488,11 @@ function resolveCanonicalZone(rawZone) {
 
 // Zonas canónicas de servicios profesionales con cita a domicilio (espejo exacto de src/types/booking.ts)
 const CANONICAL_BOOKING_HOME_ZONES = {
-  urbano: { id: 'urbano', name: 'Casco Urbano (Cisneros)', extraCop: 0 },
-  estacion: { id: 'estacion', name: 'Sector La Estación / Parque Principal', extraCop: 0 },
-  vereda_bella_vista: { id: 'vereda_bella_vista', name: 'Vereda Bella Vista', extraCop: 8000 },
-  vereda_campo_alegre: { id: 'vereda_campo_alegre', name: 'Vereda Campo Alegre', extraCop: 10000 },
-  vereda_el_porvenir: { id: 'vereda_el_porvenir', name: 'Vereda El Porvenir', extraCop: 12000 },
+  urbano: { id: 'urbano', name: 'Casco Urbano (Cisneros)', extraCop: 0, bufferMin: 15, isRural: false },
+  estacion: { id: 'estacion', name: 'Sector La Estación / Parque Principal', extraCop: 0, bufferMin: 15, isRural: false },
+  vereda_bella_vista: { id: 'vereda_bella_vista', name: 'Vereda Bella Vista', extraCop: 8000, bufferMin: 35, isRural: true },
+  vereda_campo_alegre: { id: 'vereda_campo_alegre', name: 'Vereda Campo Alegre', extraCop: 10000, bufferMin: 45, isRural: true },
+  vereda_el_porvenir: { id: 'vereda_el_porvenir', name: 'Vereda El Porvenir', extraCop: 12000, bufferMin: 45, isRural: true },
 };
 
 function resolveCanonicalBookingHomeZone(zoneId) {
@@ -503,6 +503,24 @@ function resolveCanonicalBookingHomeZone(zoneId) {
     }
   }
   return CANONICAL_BOOKING_HOME_ZONES.urbano;
+}
+
+function parseTimeToMinutesServer(timeStr) {
+  if (typeof timeStr !== 'string' || !timeStr.includes(':')) return null;
+  const [hStr, mStr] = timeStr.split(':');
+  const h = Number.parseInt(hStr, 10);
+  const m = Number.parseInt(mStr, 10);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+function minutesToTimeStrServer(totalMinutes) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 const VALID_LEGAL_CONSENT_TYPES = new Set([
@@ -779,6 +797,11 @@ function pruneExpiredLoginAttempts() {
   }
 }
 
+// Limpieza periódica de memoria para evitar crecimiento indefinido de loginAttemptsMap
+setInterval(() => {
+  pruneExpiredLoginAttempts();
+}, 10 * 60 * 1000).unref();
+
 function recordFailedAttempt(key) {
   if (loginAttemptsMap.size > 500) {
     pruneExpiredLoginAttempts();
@@ -1034,6 +1057,29 @@ function initDatabase() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_wompi_events_tx ON wompi_processed_events(wompi_transaction_id);
+
+    CREATE TABLE IF NOT EXISTS merchant_wallet_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      business_id TEXT NOT NULL,
+      reference TEXT UNIQUE NOT NULL,
+      type TEXT NOT NULL,
+      concept TEXT NOT NULL,
+      amount_cop INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Procesada',
+      created_by TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_merchant_wallet_biz ON merchant_wallet_ledger(business_id);
+
+    CREATE TABLE IF NOT EXISTS admin_staff_profiles (
+      user_id TEXT PRIMARY KEY,
+      cargo TEXT NOT NULL DEFAULT 'soporte',
+      permissions_json TEXT NOT NULL,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Migración segura en caliente para bases SQLite preexistentes (version + deleted_at + route_stage + buyer_id)
@@ -1111,7 +1157,22 @@ function initDatabase() {
   return db;
 }
 
+const COCO_MERCHANTS_CACHE_TTL_MS = 60 * 1000;
+let cocoMerchantsCache = {
+  summary: null,
+  expiresAt: 0,
+};
+
+function invalidateCocoMerchantsCache() {
+  cocoMerchantsCache = { summary: null, expiresAt: 0 };
+}
+
 function buildMerchantSummaryForCoco(db) {
+  const now = Date.now();
+  if (cocoMerchantsCache.summary && now < cocoMerchantsCache.expiresAt) {
+    return cocoMerchantsCache.summary;
+  }
+
   const rows = db
     .prepare(
       'SELECT id, data_json, status FROM merchants WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 180',
@@ -1160,13 +1221,18 @@ function buildMerchantSummaryForCoco(db) {
       // Skip malformed JSON row
     }
   }
+
+  cocoMerchantsCache = {
+    summary: parsed,
+    expiresAt: now + COCO_MERCHANTS_CACHE_TTL_MS,
+  };
   return parsed;
 }
 
 function buildCocoSystemPrompt(merchantsSummary) {
   const dbSection =
     merchantsSummary.length > 0
-      ? JSON.stringify(merchantsSummary, null, 2)
+      ? JSON.stringify(merchantsSummary)
       : '[] (Actualmente no hay comercios activos cargados todavía en la base de datos del servidor.)';
 
   return `Eres "COCO — El Sobrino Piloso de ATENNTO", el guía local oficial de ATENNTO (atennto.co), plataforma comercial, logística y turística de Cisneros y el Nordeste antioqueño, Colombia.
@@ -1208,15 +1274,225 @@ function parseStructuredCocoResponse(rawText) {
   }
 }
 
+function sanitizePlainTextValue(value, maxLen = 2000) {
+  if (typeof value !== 'string') return value;
+  const cleaned = value
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?[^>]+(>|$)/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/(?:javascript|vbscript):/gi, '')
+    .trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function sanitizeSafeMediaOrWebUrl(value, { allowDataImage = true } = {}) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (allowDataImage && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+    return trimmed.replace(/[\u0000-\u001F\u007F]/g, '').slice(0, 2048);
+  }
+  return '';
+}
+
+function sanitizeMerchantTextFields(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object') return rawObj;
+  const next = { ...rawObj };
+  const shortFields = [
+    'nombre',
+    'sector',
+    'sectorOriginal',
+    'categoria',
+    'subcategoria',
+    'direccion',
+    'telefono',
+    'email',
+    'horario',
+    'instagram',
+    'facebook',
+    'eslogan',
+  ];
+  for (const field of shortFields) {
+    if (typeof next[field] === 'string') {
+      next[field] = sanitizePlainTextValue(next[field], 320);
+    }
+  }
+  if (typeof next.descripcion === 'string') {
+    next.descripcion = sanitizePlainTextValue(next.descripcion, 2400);
+  }
+  if (typeof next.website === 'string') {
+    next.website = sanitizeSafeMediaOrWebUrl(next.website, { allowDataImage: false });
+  }
+  if (typeof next.logo === 'string') {
+    next.logo = sanitizeSafeMediaOrWebUrl(next.logo, { allowDataImage: true });
+  }
+  if (Array.isArray(next.fotos)) {
+    next.fotos = next.fotos
+      .map((u) => sanitizeSafeMediaOrWebUrl(u, { allowDataImage: true }))
+      .filter(Boolean);
+  }
+  if (Array.isArray(next.tags)) {
+    next.tags = next.tags
+      .filter((t) => typeof t === 'string')
+      .map((t) => sanitizePlainTextValue(t, 60))
+      .filter(Boolean);
+  }
+  if (Array.isArray(next.catalog)) {
+    next.catalog = next.catalog.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const cleanItem = { ...item };
+      if (typeof cleanItem.nombre === 'string') {
+        cleanItem.nombre = sanitizePlainTextValue(cleanItem.nombre, 160);
+      }
+      if (typeof cleanItem.descripcion === 'string') {
+        cleanItem.descripcion = sanitizePlainTextValue(cleanItem.descripcion, 1000);
+      }
+      if (typeof cleanItem.precio === 'string') {
+        cleanItem.precio = sanitizePlainTextValue(cleanItem.precio, 40);
+      }
+      if (typeof cleanItem.escala === 'string') {
+        cleanItem.escala = sanitizePlainTextValue(cleanItem.escala, 80);
+      }
+      if (Array.isArray(cleanItem.fotos)) {
+        cleanItem.fotos = cleanItem.fotos
+          .map((u) => sanitizeSafeMediaOrWebUrl(u, { allowDataImage: true }))
+          .filter(Boolean);
+      }
+      return cleanItem;
+    });
+  }
+  return next;
+}
+
+function buildAssetLinksPayload() {
+  const envPkg =
+    typeof process.env.TWA_PACKAGE_NAME === 'string' && process.env.TWA_PACKAGE_NAME.trim()
+      ? process.env.TWA_PACKAGE_NAME.trim()
+      : 'co.atennto.app';
+  const envFingerprints =
+    typeof process.env.TWA_SHA256_FINGERPRINTS === 'string'
+      ? process.env.TWA_SHA256_FINGERPRINTS.split(',')
+          .map((fp) => fp.trim())
+          .filter((fp) => fp.length > 0)
+      : [];
+
+  if (envFingerprints.length > 0) {
+    return [
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: envPkg,
+          sha256_cert_fingerprints: envFingerprints,
+        },
+      },
+    ];
+  }
+
+  const candidates = [
+    path.resolve(ROOT_DIR, 'dist/.well-known/assetlinks.json'),
+    path.resolve(ROOT_DIR, 'public/.well-known/assetlinks.json'),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // Fallback below
+      }
+    }
+  }
+
+  return [
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: envPkg,
+        sha256_cert_fingerprints: [
+          '00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00',
+        ],
+      },
+    },
+  ];
+}
+
 export function createAtenntoApp() {
   const db = initDatabase();
   const app = express();
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  // Global 100KB JSON limit; 15MB exclusively for bulk /api/merchants/import and controlled caps for batch-update/site-settings
+
+  // Security headers + strict production CORS (https://atennto.co y https://www.atennto.co)
+  const productionAllowedOrigins = new Set(['https://atennto.co', 'https://www.atennto.co']);
+  if (typeof process.env.APP_URL === 'string' && process.env.APP_URL.trim()) {
+    try {
+      productionAllowedOrigins.add(new URL(process.env.APP_URL.trim()).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (IS_PRODUCTION) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (origin) {
+      res.setHeader('Vary', 'Origin');
+      if (IS_PRODUCTION) {
+        if (productionAllowedOrigins.has(origin)) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+          res.setHeader('Access-Control-Allow-Credentials', 'true');
+          res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
+        } else if (req.path.startsWith('/api/') && req.path !== '/api/wompi/webhook') {
+          res.status(403).json({ ok: false, error: 'Origen no autorizado por política CORS.' });
+          return;
+        }
+      } else {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Google Play TWA Digital Asset Links (configurable vía TWA_PACKAGE_NAME y TWA_SHA256_FINGERPRINTS)
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(JSON.stringify(buildAssetLinksPayload(), null, 2));
+  });
+
+  // Global 100KB JSON limit; controlled caps for merchant media/catalog, bulk import, batch updates, and site-settings
   app.use((req, res, next) => {
     if (req.path === '/api/merchants/import' && req.method === 'POST') {
       return express.json({ limit: '15mb' })(req, res, next);
+    }
+    if (
+      (req.path === '/api/merchants' && req.method === 'POST') ||
+      (req.path.startsWith('/api/merchants/') && req.method === 'PUT') ||
+      (req.path === '/api/couriers' && req.method === 'POST') ||
+      (req.path.startsWith('/api/couriers/') && req.method === 'PATCH') ||
+      (req.path === '/api/admin/site-settings' && req.method === 'PUT')
+    ) {
+      return express.json({ limit: '8mb' })(req, res, next);
     }
     if (
       (req.path === '/api/merchants/batch-update' ||
@@ -1224,9 +1500,6 @@ export function createAtenntoApp() {
       req.method === 'POST'
     ) {
       return express.json({ limit: '2mb' })(req, res, next);
-    }
-    if (req.path === '/api/admin/site-settings' && req.method === 'PUT') {
-      return express.json({ limit: '4mb' })(req, res, next);
     }
     return express.json({ limit: '100kb' })(req, res, next);
   });
@@ -1520,7 +1793,7 @@ export function createAtenntoApp() {
       }
     }
 
-    return encryptMerchantSensitiveFields(merged, prev);
+    return encryptMerchantSensitiveFields(sanitizeMerchantTextFields(merged), prev);
   }
 
   // Verify CSRF origin/header when cookie authentication is used on mutating API calls
@@ -2235,6 +2508,13 @@ export function createAtenntoApp() {
     }
 
     const existingUser = existingByEmail || existingById || null;
+    if (rawPassword.length > 0 && rawPassword.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'La contraseña debe tener al menos 6 caracteres.',
+      });
+      return;
+    }
     if (!existingUser && rawPassword.length < 6) {
       res.status(400).json({
         ok: false,
@@ -2323,6 +2603,7 @@ export function createAtenntoApp() {
         email: persistedUser.email || email,
         telefono: persistedUser.phone || phone,
         merchantId: persistedUser.merchant_id || businessId,
+        tempPassword: rawPassword.length >= 6 ? rawPassword : undefined,
         createdAt: persistedUser.created_at
           ? Date.parse(persistedUser.created_at) || Date.now()
           : Date.now(),
@@ -2364,7 +2645,7 @@ export function createAtenntoApp() {
       const effectivePlainPassword =
         rawPassword.length >= 6
           ? rawPassword
-          : `At${crypto.randomBytes(5).toString('hex')}!`;
+          : `Cisneros#${crypto.randomBytes(3).toString('hex')}`;
       const passwordHash = await bcrypt.hash(effectivePlainPassword, 10);
 
       prepared.push({
@@ -2374,6 +2655,8 @@ export function createAtenntoApp() {
         email,
         phone,
         passwordHash,
+        effectivePlainPassword,
+        explicitPasswordProvided: rawPassword.length >= 6,
       });
     }
 
@@ -2408,7 +2691,10 @@ export function createAtenntoApp() {
 
         const existingUser = existingByEmail || existingById || null;
         const finalOwnerId = existingUser ? existingUser.id : entry.requestedId;
-        const effectiveHash = existingUser?.password_hash || entry.passwordHash;
+        const shouldApplyNewPassword = !existingUser || entry.explicitPasswordProvided;
+        const effectiveHash = shouldApplyNewPassword
+          ? entry.passwordHash
+          : existingUser.password_hash;
 
         if (existingUser) {
           db.prepare(
@@ -2458,6 +2744,7 @@ export function createAtenntoApp() {
           email: entry.email,
           telefono: entry.phone,
           merchantId: entry.businessId,
+          tempPassword: shouldApplyNewPassword ? entry.effectivePlainPassword : undefined,
           createdAt: Date.now(),
         });
         updatedMerchants.push({
@@ -2486,6 +2773,609 @@ export function createAtenntoApp() {
       createdOwners: batchResult.createdOwners,
       updatedMerchants: batchResult.updatedMerchants,
     });
+  });
+
+  // ==================== ADMIN CREDENTIALS UPSERT (OWNER / COURIER / BUYER -> SQLite users) ====================
+  app.put('/api/admin/users/:id/credentials', requireAdmin, async (req, res) => {
+    const rawUserId = String(req.params.id || '').trim().slice(0, 120);
+    const body = req.body || {};
+    const requestedRoleRaw = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'owner';
+    const targetRole =
+      requestedRoleRaw === 'courier' || requestedRoleRaw === 'mandadero'
+        ? 'courier'
+        : requestedRoleRaw === 'buyer' || requestedRoleRaw === 'comprador'
+          ? 'buyer'
+          : 'owner';
+
+    const cleanName =
+      typeof body.nombre === 'string' && body.nombre.trim()
+        ? body.nombre.trim().slice(0, 140)
+        : typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim().slice(0, 140)
+          : '';
+    const cleanEmail = normalizeEmail(body.email || '');
+    const cleanPhone =
+      typeof body.telefono === 'string'
+        ? body.telefono.trim().slice(0, 32)
+        : typeof body.phone === 'string'
+          ? body.phone.trim().slice(0, 32)
+          : typeof body.whatsapp === 'string'
+            ? body.whatsapp.trim().slice(0, 32)
+            : '';
+    const rawPassword = typeof body.password === 'string' ? body.password.trim() : '';
+    const linkedMerchantId =
+      typeof body.businessId === 'string' && body.businessId.trim()
+        ? body.businessId.trim().slice(0, 120)
+        : typeof body.merchantId === 'string' && body.merchantId.trim()
+          ? body.merchantId.trim().slice(0, 120)
+          : null;
+
+    if (!rawUserId) {
+      res.status(400).json({ ok: false, error: 'ID de usuario requerido.' });
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ ok: false, error: 'El correo electrónico ingresado no es válido.' });
+      return;
+    }
+    if (!cleanEmail && normalizePhone(cleanPhone).length < 7) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa al menos un correo electrónico válido o un número de teléfono (mínimo 7 dígitos).',
+      });
+      return;
+    }
+    if (rawPassword.length > 0 && rawPassword.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'La contraseña debe tener al menos 6 caracteres.',
+      });
+      return;
+    }
+
+    const existingById = db
+      .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+      .get(rawUserId);
+    if (existingById && canonicalRole(existingById.role) === 'superadmin') {
+      res.status(409).json({
+        ok: false,
+        error: 'No es posible modificar credenciales de un Super Administrador desde esta ruta.',
+      });
+      return;
+    }
+
+    const existingByEmail = cleanEmail
+      ? db.prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1').get(cleanEmail)
+      : null;
+    if (existingByEmail && canonicalRole(existingByEmail.role) === 'superadmin') {
+      res.status(409).json({
+        ok: false,
+        error: 'Este correo pertenece a un Super Administrador.',
+      });
+      return;
+    }
+    if (existingById && existingByEmail && existingById.id !== existingByEmail.id) {
+      res.status(409).json({
+        ok: false,
+        error: 'Ese correo electrónico ya pertenece a otra cuenta registrada en el servidor.',
+      });
+      return;
+    }
+
+    const existingUser = existingById || existingByEmail || null;
+    if (!existingUser && rawPassword.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Define una contraseña de al menos 6 caracteres para crear este acceso en SQLite.',
+      });
+      return;
+    }
+
+    const passwordHash =
+      rawPassword.length >= 6
+        ? await bcrypt.hash(rawPassword, 10)
+        : existingUser.password_hash;
+    const nowIso = new Date().toISOString();
+    const finalUserId = existingUser ? existingUser.id : rawUserId;
+    const fallbackName =
+      cleanName ||
+      existingUser?.name ||
+      (targetRole === 'courier'
+        ? 'Mandadero ATENNTO'
+        : targetRole === 'buyer'
+          ? 'Comprador ATENNTO'
+          : 'Comerciante ATENNTO');
+
+    const upsertTx = db.transaction(() => {
+      if (existingUser) {
+        db.prepare(
+          `UPDATE users
+           SET role = ?,
+               name = ?,
+               email = COALESCE(NULLIF(?, ''), email),
+               phone = COALESCE(NULLIF(?, ''), phone),
+               password_hash = ?,
+               merchant_id = COALESCE(?, merchant_id),
+               status = 'activo'
+           WHERE id = ?`,
+        ).run(
+          targetRole,
+          fallbackName,
+          cleanEmail,
+          cleanPhone,
+          passwordHash,
+          targetRole === 'owner' ? linkedMerchantId : existingUser.merchant_id,
+          finalUserId,
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'activo', ?)`,
+        ).run(
+          finalUserId,
+          targetRole,
+          fallbackName,
+          cleanEmail || null,
+          cleanPhone || null,
+          passwordHash,
+          targetRole === 'owner' ? linkedMerchantId : null,
+          nowIso,
+        );
+      }
+
+      let updatedMerchant = null;
+      if (targetRole === 'owner') {
+        const merchantIdToLink = linkedMerchantId || existingUser?.merchant_id || null;
+        if (merchantIdToLink) {
+          const merchantRow = db
+            .prepare('SELECT * FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
+            .get(merchantIdToLink);
+          if (merchantRow) {
+            const prevObj = safeJsonParse(merchantRow.data_json, { id: merchantIdToLink });
+            const nextVersion = Number(merchantRow.version || 1) + 1;
+            const mergedMerchant = {
+              ...prevObj,
+              id: merchantIdToLink,
+              ownerId: finalUserId,
+            };
+            db.prepare(
+              `UPDATE merchants
+               SET data_json = ?,
+                   version = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            ).run(JSON.stringify(mergedMerchant), nextVersion, nowIso, merchantIdToLink);
+            updatedMerchant = {
+              ...sanitizeMerchantForResponse(mergedMerchant, { includePrivate: true }),
+              version: nextVersion,
+            };
+          }
+        }
+      } else if (targetRole === 'courier') {
+        const courierRow =
+          db.prepare('SELECT * FROM couriers WHERE id = ? OR user_id = ? LIMIT 1').get(finalUserId, finalUserId) ||
+          db.prepare('SELECT * FROM couriers WHERE id = ? OR user_id = ? LIMIT 1').get(rawUserId, rawUserId);
+        if (courierRow) {
+          const prevCourier = safeJsonParse(courierRow.data_json, { id: courierRow.id });
+          const nextCourier = {
+            ...prevCourier,
+            email: cleanEmail || prevCourier.email || '',
+            telefono: cleanPhone || prevCourier.telefono || '',
+          };
+          db.prepare(
+            `UPDATE couriers
+             SET user_id = ?,
+                 data_json = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          ).run(finalUserId, JSON.stringify(nextCourier), nowIso, courierRow.id);
+        }
+      }
+
+      insertServerAuditLog(req, {
+        action: 'ADMIN_UPSERT_USER_CREDENTIALS',
+        entityType: targetRole,
+        entityId: finalUserId,
+        afterData: {
+          role: targetRole,
+          email: cleanEmail || null,
+          phone: cleanPhone || null,
+          merchantId: linkedMerchantId || existingUser?.merchant_id || null,
+          passwordUpdated: rawPassword.length >= 6,
+          created: !existingUser,
+        },
+      });
+
+      return { updatedMerchant };
+    });
+
+    const txRes = upsertTx();
+    const persisted = db
+      .prepare('SELECT id, role, name, email, phone, merchant_id, status, created_at FROM users WHERE id = ? LIMIT 1')
+      .get(finalUserId);
+
+    res.json({
+      ok: true,
+      user: {
+        id: persisted.id,
+        role: persisted.role,
+        nombre: persisted.name || fallbackName,
+        email: persisted.email || cleanEmail,
+        telefono: persisted.phone || cleanPhone,
+        merchantId: persisted.merchant_id || linkedMerchantId || undefined,
+        tempPassword: rawPassword.length >= 6 ? rawPassword : undefined,
+        createdAt: persisted.created_at
+          ? Date.parse(persisted.created_at) || Date.now()
+          : Date.now(),
+      },
+      merchant: txRes.updatedMerchant,
+    });
+  });
+
+  // ==================== ADMIN TEAM / DELEGATED STAFF PROFILES (SQLite users + bcrypt) ====================
+  function formatAdminStaffProfileRow(row) {
+    if (!row) return null;
+    let permissions = {};
+    try {
+      permissions = row.permissions_json ? JSON.parse(row.permissions_json) : {};
+    } catch {
+      permissions = {};
+    }
+    return {
+      id: row.id,
+      nombre: row.name || 'Equipo ATENNTO',
+      email: row.email || '',
+      telefono: row.phone || undefined,
+      cargo: row.cargo || 'soporte',
+      permissions,
+      passwordHash: 'server_managed',
+      activo: row.status !== 'suspendido',
+      createdAt: row.created_at ? Date.parse(row.created_at) || Date.now() : Date.now(),
+      updatedAt: row.updated_at ? Date.parse(row.updated_at) || Date.now() : undefined,
+      createdBy: row.created_by || undefined,
+    };
+  }
+
+  app.get('/api/admin/staff-profiles', requireAdmin, (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.phone, u.status, u.created_at,
+                p.cargo, p.permissions_json, p.created_by, p.updated_at
+         FROM admin_staff_profiles p
+         INNER JOIN users u ON u.id = p.user_id
+         ORDER BY p.created_at DESC`,
+      )
+      .all();
+    res.json({
+      ok: true,
+      profiles: rows.map(formatAdminStaffProfileRow),
+    });
+  });
+
+  app.post('/api/admin/staff-profiles', requireAdmin, async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const cleanName = typeof body.nombre === 'string' ? body.nombre.trim().slice(0, 120) : '';
+    const cleanEmail = normalizeEmail(body.email || '');
+    const cleanPhone = typeof body.telefono === 'string' ? body.telefono.trim().slice(0, 32) : '';
+    const rawPassword = typeof body.password === 'string' ? body.password : '';
+    const cargo = typeof body.cargo === 'string' && body.cargo.trim() ? body.cargo.trim().slice(0, 60) : 'soporte';
+    const permissions =
+      body.permissions && typeof body.permissions === 'object' ? body.permissions : {};
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Ingresa el nombre del miembro del equipo.' });
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ ok: false, error: 'Ingresa un correo electrónico válido.' });
+      return;
+    }
+    if (rawPassword.length < 8) {
+      res.status(400).json({ ok: false, error: 'La contraseña debe tener al menos 8 caracteres.' });
+      return;
+    }
+
+    const dupEmail = db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1')
+      .get(cleanEmail);
+    if (dupEmail) {
+      res.status(409).json({
+        ok: false,
+        error: 'Ya existe una cuenta registrada en SQLite con ese correo electrónico.',
+      });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
+    const id = `adm-staff-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+
+    const createTx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO users (id, role, name, email, phone, password_hash, merchant_id, status, created_at)
+         VALUES (?, 'admin', ?, ?, ?, ?, NULL, 'activo', ?)`,
+      ).run(id, cleanName, cleanEmail, cleanPhone || null, passwordHash, nowIso);
+
+      db.prepare(
+        `INSERT INTO admin_staff_profiles (user_id, cargo, permissions_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        cargo,
+        JSON.stringify(permissions),
+        req.user?.email || req.user?.id || 'superadmin',
+        nowIso,
+        nowIso,
+      );
+
+      insertServerAuditLog(req, {
+        action: 'ADMIN_STAFF_CREATE',
+        entityType: 'admin_staff',
+        entityId: id,
+        afterData: { email: cleanEmail, cargo, nombre: cleanName },
+      });
+    });
+
+    createTx();
+
+    const createdRow = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.phone, u.status, u.created_at,
+                p.cargo, p.permissions_json, p.created_by, p.updated_at
+         FROM admin_staff_profiles p
+         INNER JOIN users u ON u.id = p.user_id
+         WHERE u.id = ? LIMIT 1`,
+      )
+      .get(id);
+
+    res.status(201).json({
+      ok: true,
+      profile: formatAdminStaffProfileRow(createdRow),
+    });
+  });
+
+  app.patch('/api/admin/staff-profiles/:id', requireAdmin, async (req, res) => {
+    const profileId = String(req.params.id || '').trim();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const existing = db
+      .prepare(
+        `SELECT u.id, u.role, u.name, u.email, u.phone, u.status, u.created_at,
+                p.cargo, p.permissions_json, p.created_by, p.updated_at
+         FROM admin_staff_profiles p
+         INNER JOIN users u ON u.id = p.user_id
+         WHERE u.id = ? LIMIT 1`,
+      )
+      .get(profileId);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Perfil de equipo no encontrado en SQLite.' });
+      return;
+    }
+
+    const rawPassword = typeof body.password === 'string' ? body.password : '';
+    if (rawPassword.length > 0 && rawPassword.length < 8) {
+      res.status(400).json({ ok: false, error: 'La contraseña debe tener al menos 8 caracteres.' });
+      return;
+    }
+
+    const nextHash = rawPassword.length >= 8 ? await bcrypt.hash(rawPassword, 10) : null;
+    const nextStatus =
+      typeof body.activo === 'boolean'
+        ? body.activo
+          ? 'activo'
+          : 'suspendido'
+        : existing.status;
+    const nextPermissionsJson =
+      body.permissions && typeof body.permissions === 'object'
+        ? JSON.stringify(body.permissions)
+        : existing.permissions_json;
+    const nextCargo =
+      typeof body.cargo === 'string' && body.cargo.trim()
+        ? body.cargo.trim().slice(0, 60)
+        : existing.cargo;
+    const nowIso = new Date().toISOString();
+
+    const updateTx = db.transaction(() => {
+      if (nextHash) {
+        db.prepare('UPDATE users SET password_hash = ?, status = ? WHERE id = ?').run(
+          nextHash,
+          nextStatus,
+          profileId,
+        );
+      } else {
+        db.prepare('UPDATE users SET status = ? WHERE id = ?').run(nextStatus, profileId);
+      }
+      db.prepare(
+        `UPDATE admin_staff_profiles
+         SET cargo = ?, permissions_json = ?, updated_at = ?
+         WHERE user_id = ?`,
+      ).run(nextCargo, nextPermissionsJson, nowIso, profileId);
+
+      insertServerAuditLog(req, {
+        action: 'ADMIN_STAFF_UPDATE',
+        entityType: 'admin_staff',
+        entityId: profileId,
+        afterData: {
+          status: nextStatus,
+          cargo: nextCargo,
+          passwordUpdated: Boolean(nextHash),
+        },
+      });
+    });
+
+    updateTx();
+
+    const updatedRow = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.phone, u.status, u.created_at,
+                p.cargo, p.permissions_json, p.created_by, p.updated_at
+         FROM admin_staff_profiles p
+         INNER JOIN users u ON u.id = p.user_id
+         WHERE u.id = ? LIMIT 1`,
+      )
+      .get(profileId);
+
+    res.json({
+      ok: true,
+      profile: formatAdminStaffProfileRow(updatedRow),
+    });
+  });
+
+  app.delete('/api/admin/staff-profiles/:id', requireAdmin, (req, res) => {
+    const profileId = String(req.params.id || '').trim();
+    if (!profileId || profileId === req.user.id) {
+      res.status(400).json({ ok: false, error: 'No puedes eliminar tu propia cuenta activa.' });
+      return;
+    }
+    const existing = db
+      .prepare(
+        `SELECT u.id, u.email, u.name, p.cargo
+         FROM admin_staff_profiles p
+         INNER JOIN users u ON u.id = p.user_id
+         WHERE u.id = ? LIMIT 1`,
+      )
+      .get(profileId);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Perfil de equipo no encontrado en SQLite.' });
+      return;
+    }
+
+    const deleteTx = db.transaction(() => {
+      db.prepare('DELETE FROM admin_staff_profiles WHERE user_id = ?').run(profileId);
+      db.prepare("DELETE FROM users WHERE id = ? AND role = 'admin'").run(profileId);
+      insertServerAuditLog(req, {
+        action: 'ADMIN_STAFF_DELETE',
+        entityType: 'admin_staff',
+        entityId: profileId,
+        beforeData: { email: existing.email, cargo: existing.cargo },
+      });
+    });
+    deleteTx();
+
+    res.json({ ok: true, deletedId: profileId });
+  });
+
+  app.post('/api/auth/change-password', authRateLimiter, requireAuth, async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!currentPassword || newPassword.length < 8) {
+      res.status(400).json({
+        ok: false,
+        error: 'Ingresa tu contraseña actual y una nueva contraseña de al menos 8 caracteres.',
+      });
+      return;
+    }
+    const userRow = db
+      .prepare('SELECT id, role, email, password_hash FROM users WHERE id = ? LIMIT 1')
+      .get(req.user.id);
+    if (!userRow) {
+      res.status(404).json({ ok: false, error: 'Cuenta de usuario no encontrada.' });
+      return;
+    }
+    const valid = await bcrypt.compare(currentPassword, userRow.password_hash);
+    if (!valid) {
+      res.status(401).json({ ok: false, error: 'La contraseña actual ingresada es incorrecta.' });
+      return;
+    }
+    const nextHash = await bcrypt.hash(newPassword, 10);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, userRow.id);
+    insertServerAuditLog(req, {
+      action: 'USER_CHANGE_OWN_PASSWORD',
+      entityType: 'user',
+      entityId: userRow.id,
+      afterData: { email: userRow.email || null },
+    });
+    res.json({ ok: true, message: 'Contraseña actualizada correctamente en SQLite.' });
+  });
+
+  // ==================== ADMIN WOMPI CONFIG & AUDIT SETTINGS (SQLite app_meta) ====================
+  app.get('/api/admin/wompi-config', requireAdmin, (_req, res) => {
+    const row = db
+      .prepare('SELECT value, updated_at FROM app_meta WHERE key = ? LIMIT 1')
+      .get('wompi_config_json');
+    const parsed = row && row.value ? safeJsonParse(row.value, null) : null;
+    res.json({
+      ok: true,
+      config: parsed && typeof parsed === 'object' ? parsed : null,
+      updatedAt: row?.updated_at || null,
+    });
+  });
+
+  app.put('/api/admin/wompi-config', requireAdmin, (req, res) => {
+    const raw = req.body?.config && typeof req.body.config === 'object' ? req.body.config : req.body;
+    if (!raw || typeof raw !== 'object') {
+      res.status(400).json({ ok: false, error: 'Configuración de Wompi inválida.' });
+      return;
+    }
+    // Strip any private/secret keys so only safe public/commission gateway config persists in SQLite
+    const sanitized = { ...raw };
+    delete sanitized.privateKey;
+    delete sanitized.integritySecret;
+    delete sanitized.eventsSecret;
+    delete sanitized.llavePrivada;
+    delete sanitized.secretoIntegridad;
+    delete sanitized.secretoEventos;
+
+    const nowIso = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('wompi_config_json', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(JSON.stringify(sanitized), nowIso);
+
+      insertServerAuditLog(req, {
+        action: 'WOMPI_CONFIG_UPDATE',
+        entityType: 'wompi_config',
+        entityId: 'wompi_config_json',
+        afterData: {
+          modoPasarela: sanitized.modoPasarela || 'produccion',
+          comisionPorcentaje: sanitized.comisionPorcentaje,
+          tarifaFijaCop: sanitized.tarifaFijaCop,
+        },
+      });
+    })();
+
+    res.json({ ok: true, config: sanitized, updatedAt: nowIso });
+  });
+
+  app.get('/api/admin/audit-settings', requireAdmin, (_req, res) => {
+    const row = db
+      .prepare('SELECT value, updated_at FROM app_meta WHERE key = ? LIMIT 1')
+      .get('audit_settings_json');
+    const parsed = row && row.value ? safeJsonParse(row.value, null) : null;
+    res.json({
+      ok: true,
+      settings: parsed && typeof parsed === 'object' ? parsed : null,
+      updatedAt: row?.updated_at || null,
+    });
+  });
+
+  app.put('/api/admin/audit-settings', requireAdmin, (req, res) => {
+    const raw = req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : req.body;
+    if (!raw || typeof raw !== 'object') {
+      res.status(400).json({ ok: false, error: 'Configuración de auditoría inválida.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('audit_settings_json', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(JSON.stringify(raw), nowIso);
+
+      insertServerAuditLog(req, {
+        action: 'AUDIT_SETTINGS_UPDATE',
+        entityType: 'audit_settings',
+        entityId: 'audit_settings_json',
+        afterData: {
+          suspiciousThresholdCop: raw.suspiciousThresholdCop,
+        },
+      });
+    })();
+
+    res.json({ ok: true, settings: raw, updatedAt: nowIso });
   });
 
   // ==================== DAILY TAGS (SQLite app_meta) ====================
@@ -2871,13 +3761,14 @@ export function createAtenntoApp() {
     res.json({ ok: true });
   });
 
-  // Strip accidental credential fields, top-level banking info for public visitors, and mask PII
+  // Strip accidental credential fields, KYB/KYC documents & banking info for public visitors, and mask PII
   function sanitizeMerchantForResponse(rawObj, { includePrivate = false } = {}) {
     if (!rawObj || typeof rawObj !== 'object') return rawObj;
     const {
       password: _pw,
       passwordHash: _pwh,
       password_hash: _pws,
+      ownerPassword: _opw,
       secret: _sec,
       token: _tok,
       privateKey: _pk,
@@ -2885,28 +3776,34 @@ export function createAtenntoApp() {
     } = rawObj;
 
     if (!includePrivate) {
-      // NUNCA exponer cuentas bancarias ni configuración de facturación a visitantes públicos
+      // NUNCA exponer cuentas bancarias, facturación, ERP interno ni documentos KYB/KYC a visitantes públicos
       delete rest.receiverAccount;
+      delete rest.payoutAccount;
       delete rest.billingConfig;
+      delete rest.erp;
+      delete rest.erpData;
+      delete rest.ownerEmail;
+      delete rest.ownerPhone;
+      delete rest.rutDocument;
+      delete rest.counterSelfiePhoto;
+      delete rest.utilityBillPhoto;
+      delete rest.cedulaFrontPhoto;
+      delete rest.cedulaBackPhoto;
+      delete rest.selfiePhoto;
 
       if (rest.kyb && typeof rest.kyb === 'object') {
-        const {
-          rutDocument: _rut,
-          counterSelfiePhoto: _selfie,
-          utilityBillPhoto: _bill,
-          ownerCedula: _ced,
-          ownerCedulaIssueDate: _cedDate,
-          legalRepCedula: _repCed,
-          receiverAccount: _acc,
-          accountNumber: _accNum,
-          ...publicKyb
-        } = rest.kyb;
-        rest.kyb = publicKyb;
+        rest.kyb = {
+          modality: rest.kyb.modality,
+          ...(rest.kyb.submittedAt !== undefined ? { submittedAt: rest.kyb.submittedAt } : {}),
+        };
       }
     } else {
       // Incluso para propietario/admin, retornar SIEMPRE cuentas y cédulas enmascaradas (****1234)
       if (rest.receiverAccount && typeof rest.receiverAccount === 'object') {
         rest.receiverAccount = maskBankAccountForClient(rest.receiverAccount);
+      }
+      if (rest.payoutAccount && typeof rest.payoutAccount === 'object') {
+        rest.payoutAccount = maskBankAccountForClient(rest.payoutAccount);
       }
       if (rest.kyb && typeof rest.kyb === 'object') {
         rest.kyb = {
@@ -2921,7 +3818,7 @@ export function createAtenntoApp() {
       }
     }
 
-    return rest;
+    return scrubEncryptedValuesDeep(rest);
   }
 
   // ==================== COURIER PAYOUT ACCOUNT VAULT (AES-256-GCM) ====================
@@ -3358,6 +4255,7 @@ export function createAtenntoApp() {
     });
 
     runImport(validItems);
+    invalidateCocoMerchantsCache();
 
     const allRows = db
       .prepare(
@@ -3476,12 +4374,12 @@ export function createAtenntoApp() {
             : existingRow.status || existingObj.publicStatus || 'activo';
 
         const merged = encryptMerchantSensitiveFields(
-          {
+          sanitizeMerchantTextFields({
             ...existingObj,
             ...safePatch,
             id: merchantId,
             publicStatus: nextStatus,
-          },
+          }),
           existingObj,
         );
 
@@ -3523,6 +4421,7 @@ export function createAtenntoApp() {
 
     try {
       runBatch();
+      invalidateCocoMerchantsCache();
     } catch (err) {
       if (err instanceof Error && err.message === 'BATCH_VERSION_CONFLICT') {
         res.status(409).json({
@@ -3638,13 +4537,13 @@ export function createAtenntoApp() {
       : existingRow?.status || 'pendiente_aprobacion';
 
     const record = encryptMerchantSensitiveFields(
-      {
+      sanitizeMerchantTextFields({
         ...(existingObj || {}),
         ...sanitizedInput,
         id,
         ownerId: admin ? sanitizedInput.ownerId || user.id : user.id,
         publicStatus: status,
-      },
+      }),
       existingObj,
     );
 
@@ -3696,6 +4595,7 @@ export function createAtenntoApp() {
     });
 
     createMerchantTx();
+    invalidateCocoMerchantsCache();
 
     res.status(201).json({
       ok: true,
@@ -3779,11 +4679,11 @@ export function createAtenntoApp() {
     delete rawPatch.updatedAt;
 
     const merged = encryptMerchantSensitiveFields(
-      {
+      sanitizeMerchantTextFields({
         ...existingObj,
         ...rawPatch,
         id: merchantId,
-      },
+      }),
       existingObj,
     );
 
@@ -3794,6 +4694,19 @@ export function createAtenntoApp() {
         : currentStatus;
 
     if (!admin) {
+      if (
+        typeof rawPatch.plan === 'string' &&
+        rawPatch.plan.trim() &&
+        existingObj?.plan &&
+        rawPatch.plan.trim() !== existingObj.plan
+      ) {
+        res.status(403).json({
+          ok: false,
+          error:
+            'El cambio de membresía comercial requiere pago verificado vía Wompi o aprobación desde la Torre de Control.',
+        });
+        return;
+      }
       // Non-admin merchants cannot transfer ownership, upgrade plan, or self-approve restricted statuses
       merged.ownerId = existingObj?.ownerId || user.id;
       if (existingObj?.plan) {
@@ -3878,6 +4791,7 @@ export function createAtenntoApp() {
       return;
     }
 
+    invalidateCocoMerchantsCache();
     res.json({
       ok: true,
       merchant: {
@@ -3953,6 +4867,7 @@ export function createAtenntoApp() {
     });
 
     softDeleteTx();
+    invalidateCocoMerchantsCache();
     res.json({ ok: true, deletedId: merchantId, softDeleted: true });
   });
 
@@ -4173,6 +5088,17 @@ export function createAtenntoApp() {
         res.status(400).json({
           ok: false,
           error: `El producto "${productId}" no existe en el catálogo oficial de ${merchantObj.nombre || merchantId}.`,
+        });
+        return;
+      }
+
+      if (
+        String(productObj.offerType || '').trim() === 'SERVICIO_CITA' ||
+        String(item?.offerType || '').trim() === 'SERVICIO_CITA'
+      ) {
+        res.status(400).json({
+          ok: false,
+          error: `El servicio "${productObj.nombre || productId}" requiere agendamiento de cita previa y no puede procesarse en pedidos Carriel ni despachos Aquí Fue.`,
         });
         return;
       }
@@ -5321,6 +6247,221 @@ export function createAtenntoApp() {
     });
   });
 
+  // ==================== MERCHANT WALLET LEDGER (ATOMIC SQLITE PAYOUTS & MEMBERSHIP OFFSETS) ====================
+  const AUTHORITATIVE_PLAN_MONTHLY_COP = {
+    vecino: 0,
+    parcero: 25000,
+    socio: 60000,
+    padrino: 120000,
+  };
+
+  function computeMerchantAvailableBalanceSql(businessId) {
+    const splitSumRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(subtotal), 0) AS total_released
+         FROM order_merchant_splits
+         WHERE business_id = ?
+           AND (status = 'entregado' OR payment_status = 'aprobado')`,
+      )
+      .get(businessId);
+    const releasedGross = Number(splitSumRow?.total_released || 0);
+    const dedRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_cop), 0) AS total_deducted
+         FROM merchant_wallet_ledger
+         WHERE business_id = ?
+           AND type IN ('bank_payout', 'membership_offset')`,
+      )
+      .get(businessId);
+    const totalDeducted = Number(dedRow?.total_deducted || 0);
+    return {
+      releasedGross,
+      totalDeducted,
+      availableBalance: Math.max(0, releasedGross - totalDeducted),
+    };
+  }
+
+  function formatMerchantWalletRow(row) {
+    return {
+      id: `mwl-${row.id}`,
+      businessId: row.business_id,
+      type: row.type,
+      concept: row.concept,
+      amount: Number(row.amount_cop || 0),
+      status: row.status || 'Procesada',
+      createdAt: row.created_at
+        ? new Date(row.created_at).toLocaleString('es-CO', {
+            dateStyle: 'short',
+            timeStyle: 'short',
+          })
+        : 'Hoy',
+      reference: row.reference,
+    };
+  }
+
+  app.get('/api/merchants/wallet-transactions', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    if (role === 'superadmin') {
+      const rows = db
+        .prepare('SELECT * FROM merchant_wallet_ledger ORDER BY id DESC LIMIT 300')
+        .all();
+      res.json({ ok: true, transactions: rows.map(formatMerchantWalletRow) });
+      return;
+    }
+    if (role === 'owner') {
+      const merchantRows = db
+        .prepare('SELECT id, data_json FROM merchants WHERE deleted_at IS NULL')
+        .all();
+      const allowedBizIds = [];
+      for (const m of merchantRows) {
+        const parsed = safeJsonParse(m.data_json, {});
+        if (parsed.ownerId === req.user.id || req.user.merchant_id === m.id) {
+          allowedBizIds.push(m.id);
+        }
+      }
+      if (allowedBizIds.length === 0) {
+        res.json({ ok: true, transactions: [] });
+        return;
+      }
+      const placeholders = allowedBizIds.map(() => '?').join(', ');
+      const rows = db
+        .prepare(
+          `SELECT * FROM merchant_wallet_ledger
+           WHERE business_id IN (${placeholders})
+           ORDER BY id DESC LIMIT 300`,
+        )
+        .all(...allowedBizIds);
+      res.json({ ok: true, transactions: rows.map(formatMerchantWalletRow) });
+      return;
+    }
+    res.json({ ok: true, transactions: [] });
+  });
+
+  app.post('/api/merchants/:id/wallet-transactions', requireAuth, (req, res) => {
+    const role = canonicalRole(req.user.role);
+    const businessId = String(req.params.id || '').trim();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const txType = typeof body.type === 'string' ? body.type.trim() : '';
+
+    if (txType !== 'bank_payout' && txType !== 'membership_offset') {
+      res.status(400).json({ ok: false, error: 'Tipo de movimiento de billetera comercial inválido.' });
+      return;
+    }
+
+    const merchantRow = db
+      .prepare('SELECT id, data_json FROM merchants WHERE id = ? AND deleted_at IS NULL LIMIT 1')
+      .get(businessId);
+    if (!merchantRow) {
+      res.status(404).json({ ok: false, error: 'Comercio no encontrado en SQLite.' });
+      return;
+    }
+    const merchantObj = safeJsonParse(merchantRow.data_json, { id: businessId });
+    const ownsMerchant =
+      role === 'superadmin' ||
+      merchantObj.ownerId === req.user.id ||
+      req.user.merchant_id === businessId;
+    if (!ownsMerchant) {
+      res.status(403).json({
+        ok: false,
+        error: 'No tienes permisos para registrar movimientos sobre la billetera de este comercio.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let errorStatus = null;
+    let errorMessage = '';
+    let createdTx = null;
+    let nextAvailableBalance = 0;
+
+    const ledgerTx = db.transaction(() => {
+      const { availableBalance } = computeMerchantAvailableBalanceSql(businessId);
+      let amountCop = 0;
+      let concept = '';
+
+      if (txType === 'bank_payout') {
+        const maskedAcc = merchantObj.receiverAccount
+          ? maskBankAccountForClient(merchantObj.receiverAccount)
+          : null;
+        if (!maskedAcc || !maskedAcc.accountNumber) {
+          errorStatus = 400;
+          errorMessage = 'Primero guarda una Cuenta Receptora cifrada en el servidor antes de registrar el corte.';
+          return;
+        }
+        const requested = Math.round(Number(body.amountCop || 0));
+        amountCop = requested > 0 ? requested : availableBalance;
+        if (!Number.isFinite(amountCop) || amountCop <= 0) {
+          errorStatus = 400;
+          errorMessage = 'No tienes saldo disponible confirmado en SQLite para transferir.';
+          return;
+        }
+        if (amountCop > availableBalance) {
+          errorStatus = 400;
+          errorMessage = `El monto solicitado ($${amountCop.toLocaleString('es-CO')} COP) supera el saldo disponible confirmado en SQLite ($${availableBalance.toLocaleString('es-CO')} COP).`;
+          return;
+        }
+        concept = `Transferencia bancaria a ${maskedAcc.bank} (${maskedAcc.accountNumber})`;
+      } else {
+        const planKey = String(merchantObj.plan || 'vecino').toLowerCase();
+        const planCost = Number(AUTHORITATIVE_PLAN_MONTHLY_COP[planKey] ?? 0);
+        if (planCost <= 0) {
+          errorStatus = 400;
+          errorMessage = 'Tu plan actual (Vecino) es gratuito ($0 COP) y no requiere cruce de saldo.';
+          return;
+        }
+        if (availableBalance < planCost) {
+          errorStatus = 400;
+          errorMessage = `Tu saldo disponible confirmado ($${availableBalance.toLocaleString('es-CO')} COP) es menor al valor del Plan ${planKey} ($${planCost.toLocaleString('es-CO')} COP).`;
+          return;
+        }
+        amountCop = planCost;
+        const planLabel = planKey.charAt(0).toUpperCase() + planKey.slice(1);
+        concept = `Cruce automático membresía Plan ${planLabel} ($${planCost.toLocaleString('es-CO')} COP)`;
+      }
+
+      const reference = `AT-MWL-${businessId.slice(0, 16)}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const ins = db
+        .prepare(
+          `INSERT INTO merchant_wallet_ledger (
+             business_id, reference, type, concept, amount_cop, status, created_by, created_at
+           ) VALUES (?, ?, ?, ?, ?, 'Procesada', ?, ?)`,
+        )
+        .run(businessId, reference, txType, concept, amountCop, req.user.id, nowIso);
+
+      const insertedRow = db
+        .prepare('SELECT * FROM merchant_wallet_ledger WHERE id = ? LIMIT 1')
+        .get(ins.lastInsertRowid);
+      createdTx = formatMerchantWalletRow(insertedRow);
+      nextAvailableBalance = Math.max(0, availableBalance - amountCop);
+
+      insertServerAuditLog(req, {
+        action: txType === 'bank_payout' ? 'MERCHANT_WALLET_PAYOUT' : 'MERCHANT_WALLET_MEMBERSHIP_OFFSET',
+        entityType: 'merchant_wallet',
+        entityId: businessId,
+        beforeData: { availableBalance },
+        afterData: {
+          availableBalance: nextAvailableBalance,
+          amountCop,
+          reference,
+          type: txType,
+        },
+      });
+    });
+
+    ledgerTx();
+
+    if (errorStatus) {
+      res.status(errorStatus).json({ ok: false, error: errorMessage });
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      transaction: createdTx,
+      availableBalanceCop: nextAvailableBalance,
+    });
+  });
+
   // Appointments SQLite CRUD (pago_en_local + anticipos Wompi)
   function formatAppointmentRow(row) {
     if (!row) return null;
@@ -5337,8 +6478,19 @@ export function createAtenntoApp() {
       businessName: meta.businessName || '',
       serviceId: row.service_id,
       serviceName: row.service_name || '',
+      businessPhone: meta.businessPhone || '',
       serviceCategory: meta.serviceCategory || 'Servicios',
       durationMinutes: Number(meta.durationMinutes || 45),
+      travelBufferMinutes:
+        row.modality === 'a_domicilio'
+          ? Math.max(
+              0,
+              Number(
+                meta.travelBufferMinutes ??
+                  resolveCanonicalBookingHomeZone(row.zone_id || 'urbano').bufferMin,
+              ),
+            )
+          : 0,
       modality: row.modality === 'a_domicilio' ? 'a_domicilio' : 'en_local',
       date: row.appointment_date || '',
       startTime: row.start_time || '',
@@ -5347,7 +6499,12 @@ export function createAtenntoApp() {
       travelExtraCop: Number(row.travel_extra_cop || 0),
       totalCop: Number(row.total_cop || 0),
       depositCop: Number(row.deposit_cop || 0),
-      paymentMode: row.payment_mode || 'pago_en_local',
+      depositPercentage:
+        typeof meta.depositPercentage === 'number' ? meta.depositPercentage : undefined,
+      paymentMode:
+        row.payment_mode === 'anticipo_wompi' || row.payment_mode === 'pago_total_wompi'
+          ? row.payment_mode
+          : 'pago_en_sitio',
       paymentStatus: row.payment_status || 'pendiente',
       wompiReference: row.reference || undefined,
       wompiPaid: row.payment_status === 'pagado',
@@ -5359,6 +6516,7 @@ export function createAtenntoApp() {
       clientName: row.client_name || '',
       clientPhone: row.client_phone || '',
       clientNotes: meta.clientNotes || undefined,
+      merchantNotes: meta.merchantNotes || undefined,
       status: row.status || 'pendiente_confirmacion',
       habeasDataAccepted: true,
       createdAt: row.created_at,
@@ -5423,7 +6581,10 @@ export function createAtenntoApp() {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const businessId = typeof body.businessId === 'string' ? body.businessId.trim() : '';
     const serviceId = typeof body.serviceId === 'string' ? body.serviceId.trim() : '';
-    const clientName = typeof body.clientName === 'string' ? body.clientName.trim().slice(0, 120) : '';
+    const clientName = sanitizePlainTextValue(
+      typeof body.clientName === 'string' ? body.clientName : '',
+      120,
+    );
     const clientPhone = typeof body.clientPhone === 'string' ? body.clientPhone.trim().slice(0, 32) : '';
     const appointmentDate = typeof body.date === 'string' ? body.date.trim().slice(0, 20) : '';
     const startTime = typeof body.startTime === 'string' ? body.startTime.trim().slice(0, 10) : '';
@@ -5431,7 +6592,7 @@ export function createAtenntoApp() {
     const paymentMode =
       body.paymentMode === 'anticipo_wompi' || body.paymentMode === 'pago_total_wompi'
         ? body.paymentMode
-        : 'pago_en_local';
+        : 'pago_en_sitio';
 
     if (!businessId || !serviceId || clientName.length < 2 || normalizePhone(clientPhone).length < 7) {
       res.status(400).json({
@@ -5464,6 +6625,7 @@ export function createAtenntoApp() {
       : Math.max(0, Math.round(Number(body.servicePriceCop || 0)));
 
     let travelExtraCop = 0;
+    let travelBufferMinutes = 0;
     let resolvedZone = null;
     if (modality === 'a_domicilio') {
       resolvedZone = resolveCanonicalBookingHomeZone(body.zoneId || 'urbano');
@@ -5477,13 +6639,66 @@ export function createAtenntoApp() {
         Math.min(500000, Math.round(Number(serviceObj?.homeServiceExtraCop || 0))),
       );
       travelExtraCop = baseZoneFee + serviceHomeFee;
+      travelBufferMinutes = resolvedZone.bufferMin;
     }
 
     const totalCop = servicePriceCop + travelExtraCop;
+    const depositPercentageRaw = Number(
+      serviceObj?.depositPercentage ??
+        merchantObj.bookingConfig?.depositPercentage ??
+        serviceObj?.depositPercent ??
+        merchantObj.bookingConfig?.depositPercent ??
+        30,
+    );
+    const safeDepositPercentage =
+      Number.isFinite(depositPercentageRaw) &&
+      depositPercentageRaw >= 10 &&
+      depositPercentageRaw <= 100
+        ? depositPercentageRaw
+        : 30;
+    const computedDeposit =
+      totalCop > 0
+        ? Math.min(totalCop, Math.max(5000, Math.round((totalCop * safeDepositPercentage) / 100)))
+        : 0;
     const depositCop =
-      paymentMode === 'pago_en_local'
+      paymentMode === 'pago_en_sitio'
         ? 0
-        : Math.max(0, Math.min(totalCop, Math.round(Number(body.depositCop || 0))));
+        : paymentMode === 'pago_total_wompi'
+          ? totalCop
+          : computedDeposit;
+
+    const durationMinutes = Math.max(
+      15,
+      Math.min(
+        480,
+        Math.round(
+          Number(
+            serviceObj?.durationMinutes ||
+              merchantObj.bookingConfig?.defaultDurationMinutes ||
+              body.durationMinutes ||
+              45,
+          ),
+        ),
+      ),
+    );
+    const simultaneousCapacity = Math.max(
+      1,
+      Math.round(
+        Number(
+          serviceObj?.simultaneousCapacity ||
+            merchantObj.bookingConfig?.simultaneousCapacity ||
+            1,
+        ),
+      ),
+    );
+    const parsedStartMin = parseTimeToMinutesServer(startTime);
+    const computedEndTime =
+      parsedStartMin !== null
+        ? minutesToTimeStrServer(parsedStartMin + durationMinutes)
+        : typeof body.endTime === 'string'
+          ? body.endTime.trim().slice(0, 10)
+          : '';
+
     const appointmentId =
       typeof body.id === 'string' && body.id.trim()
         ? body.id.trim().slice(0, 120)
@@ -5496,13 +6711,25 @@ export function createAtenntoApp() {
     const nowIso = new Date().toISOString();
     const metadata = {
       businessName: merchantObj.nombre || body.businessName || businessId,
+      businessPhone: merchantObj.telefono || body.businessPhone || '',
       serviceCategory: body.serviceCategory || serviceObj?.categoria || 'Servicios',
-      durationMinutes: Number(body.durationMinutes || serviceObj?.durationMinutes || 45),
-      endTime: typeof body.endTime === 'string' ? body.endTime.trim().slice(0, 10) : '',
+      durationMinutes,
+      travelBufferMinutes,
+      depositPercentage: safeDepositPercentage,
+      endTime: computedEndTime,
       zoneName: resolvedZone?.name || body.zoneName || undefined,
-      clientAddress: typeof body.clientAddress === 'string' ? body.clientAddress.trim().slice(0, 240) : undefined,
-      clientReference: typeof body.clientReference === 'string' ? body.clientReference.trim().slice(0, 200) : undefined,
-      clientNotes: typeof body.clientNotes === 'string' ? body.clientNotes.trim().slice(0, 400) : undefined,
+      clientAddress:
+        typeof body.clientAddress === 'string'
+          ? sanitizePlainTextValue(body.clientAddress, 240)
+          : undefined,
+      clientReference:
+        typeof body.clientReference === 'string'
+          ? sanitizePlainTextValue(body.clientReference, 200)
+          : undefined,
+      clientNotes:
+        typeof body.clientNotes === 'string'
+          ? sanitizePlainTextValue(body.clientNotes, 400)
+          : undefined,
       buyerId: authUser?.id || body.buyerId || undefined,
     };
 
@@ -5511,15 +6738,53 @@ export function createAtenntoApp() {
 
     const createAptTx = db.transaction(() => {
       if (appointmentDate && startTime) {
-        const conflicting = db
+        const dayRows = db
           .prepare(
-            `SELECT id FROM appointments
-             WHERE business_id = ? AND appointment_date = ? AND start_time = ?
-               AND status NOT IN ('cancelada', 'no_show') AND id != ?
-             LIMIT 1`,
+            `SELECT id, start_time, modality, zone_id, metadata_json FROM appointments
+             WHERE business_id = ? AND appointment_date = ?
+               AND status NOT IN ('cancelada', 'no_show') AND id != ?`,
           )
-          .get(businessId, appointmentDate, startTime, appointmentId);
-        if (conflicting) {
+          .all(businessId, appointmentDate, appointmentId);
+
+        if (parsedStartMin !== null) {
+          const reqEffectiveStart = parsedStartMin - travelBufferMinutes;
+          const reqEffectiveEnd = parsedStartMin + durationMinutes + travelBufferMinutes;
+          let overlappingCount = 0;
+
+          for (const ex of dayRows) {
+            let exMeta = {};
+            try {
+              exMeta = JSON.parse(ex.metadata_json || '{}') || {};
+            } catch {
+              exMeta = {};
+            }
+            const exStartMin = parseTimeToMinutesServer(ex.start_time || '');
+            if (exStartMin === null) continue;
+            const exDuration = Math.max(15, Number(exMeta.durationMinutes || 45));
+            const exEndMin =
+              parseTimeToMinutesServer(exMeta.endTime || '') ?? exStartMin + exDuration;
+            const exBuf =
+              ex.modality === 'a_domicilio'
+                ? Math.max(
+                    0,
+                    Number(
+                      exMeta.travelBufferMinutes ??
+                        resolveCanonicalBookingHomeZone(ex.zone_id || 'urbano').bufferMin,
+                    ),
+                  )
+                : 0;
+            const exEffectiveStart = exStartMin - exBuf;
+            const exEffectiveEnd = exEndMin + exBuf;
+            if (reqEffectiveStart < exEffectiveEnd && exEffectiveStart < reqEffectiveEnd) {
+              overlappingCount += 1;
+            }
+          }
+
+          if (overlappingCount >= simultaneousCapacity) {
+            slotTaken = true;
+            return;
+          }
+        } else if (dayRows.some((ex) => ex.start_time === startTime)) {
           slotTaken = true;
           return;
         }
@@ -5570,7 +6835,7 @@ export function createAtenntoApp() {
     if (slotTaken) {
       res.status(409).json({
         ok: false,
-        error: 'Ese horario acaba de ser reservado por otro cliente. Selecciona otro turno disponible.',
+        error: 'Ese horario acaba de ser reservado o se cruza con el margen de traslado de otra cita. Selecciona otro turno disponible.',
       });
       return;
     }
@@ -5640,17 +6905,56 @@ export function createAtenntoApp() {
     }
 
     const nowIso = new Date().toISOString();
+    const canReschedule = role === 'owner' || role === 'superadmin';
+    const nextDate =
+      canReschedule && typeof req.body?.date === 'string' && req.body.date.trim()
+        ? req.body.date.trim()
+        : existing.appointment_date;
+    const nextStartTime =
+      canReschedule && typeof req.body?.startTime === 'string' && req.body.startTime.trim()
+        ? req.body.startTime.trim()
+        : existing.start_time;
+    let nextMeta = {};
+    try {
+      nextMeta = existing.metadata_json ? JSON.parse(existing.metadata_json) : {};
+    } catch {
+      nextMeta = {};
+    }
+    if (canReschedule && typeof req.body?.endTime === 'string' && req.body.endTime.trim()) {
+      nextMeta.endTime = req.body.endTime.trim();
+    }
+    if (canReschedule && typeof req.body?.merchantNotes === 'string') {
+      nextMeta.merchantNotes = req.body.merchantNotes.trim();
+    }
+
     const updateAptTx = db.transaction(() => {
       db.prepare(
-        'UPDATE appointments SET status = ?, updated_at = ? WHERE id = ?',
-      ).run(nextStatus, nowIso, appointmentId);
+        `UPDATE appointments
+         SET status = ?, appointment_date = ?, start_time = ?, metadata_json = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        nextStatus,
+        nextDate,
+        nextStartTime,
+        JSON.stringify(nextMeta),
+        nowIso,
+        appointmentId,
+      );
 
       insertServerAuditLog(req, {
         action: 'APPOINTMENT_STATUS_UPDATE',
         entityType: 'appointment',
         entityId: appointmentId,
-        beforeData: { status: existing.status },
-        afterData: { status: nextStatus },
+        beforeData: {
+          status: existing.status,
+          date: existing.appointment_date,
+          startTime: existing.start_time,
+        },
+        afterData: {
+          status: nextStatus,
+          date: nextDate,
+          startTime: nextStartTime,
+        },
       });
     });
     updateAptTx();
@@ -5882,24 +7186,55 @@ export function createAtenntoApp() {
         typeof body.appointmentId === 'string' && body.appointmentId.trim()
           ? body.appointmentId.trim().slice(0, 120)
           : `apt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const intentDurationMin = Math.max(
+        15,
+        Math.min(
+          480,
+          Math.round(
+            Number(
+              serviceObj.durationMinutes ||
+                merchantObj.bookingConfig?.defaultDurationMinutes ||
+                body.durationMinutes ||
+                45,
+            ),
+          ),
+        ),
+      );
+      const intentStartTime =
+        typeof body.startTime === 'string' ? body.startTime.trim().slice(0, 10) : '';
+      const intentStartMin = parseTimeToMinutesServer(intentStartTime);
+      const intentEndTime =
+        intentStartMin !== null
+          ? minutesToTimeStrServer(intentStartMin + intentDurationMin)
+          : typeof body.endTime === 'string'
+            ? body.endTime.trim().slice(0, 10)
+            : '';
+
       metadata.appointmentId = appointmentId;
+      metadata.businessName = String(merchantObj.nombre || entityId);
+      metadata.businessPhone = String(merchantObj.telefono || '');
       metadata.serviceId = String(serviceObj.id || serviceId);
       metadata.serviceName = String(serviceObj.nombre || serviceId);
       metadata.modality = modality;
       metadata.zoneId = resolvedZone ? resolvedZone.id : null;
+      metadata.zoneName = resolvedZone ? resolvedZone.name : undefined;
+      metadata.durationMinutes = intentDurationMin;
+      metadata.travelBufferMinutes = modality === 'a_domicilio' && resolvedZone ? resolvedZone.bufferMin : 0;
       metadata.servicePriceCop = fullServicePrice;
       metadata.travelExtraCop = travelExtraCop;
       metadata.totalCop = totalAppointmentCop;
       metadata.depositPercentage = safeDepositPercentage;
       metadata.paymentMode = paymentMode;
-      metadata.clientName =
-        typeof body.clientName === 'string' ? body.clientName.trim().slice(0, 120) : '';
+      metadata.clientName = sanitizePlainTextValue(
+        typeof body.clientName === 'string' ? body.clientName : '',
+        120,
+      );
       metadata.clientPhone =
         typeof body.clientPhone === 'string' ? body.clientPhone.trim().slice(0, 32) : '';
       metadata.appointmentDate =
         typeof body.date === 'string' ? body.date.trim().slice(0, 20) : '';
-      metadata.startTime =
-        typeof body.startTime === 'string' ? body.startTime.trim().slice(0, 10) : '';
+      metadata.startTime = intentStartTime;
+      metadata.endTime = intentEndTime;
     } else {
       res.status(400).json({ ok: false, error: 'Tipo de flujo de pago Wompi no soportado.' });
       return;
@@ -6564,12 +7899,32 @@ ${contextJson}`;
 
 export function attachStaticProductionServing(app) {
   const distPath = path.resolve(ROOT_DIR, 'dist');
+  const wellKnownDistPath = path.join(distPath, '.well-known');
+
+  // Serve Google Play Digital Asset Links (/.well-known/assetlinks.json) without exposing unrelated dotfiles
+  app.use(
+    '/.well-known',
+    express.static(wellKnownDistPath, {
+      dotfiles: 'ignore',
+      setHeaders: (res, filePath) => {
+        if (path.basename(filePath) === 'assetlinks.json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+        }
+      },
+    }),
+  );
+
   app.use(express.static(distPath));
 
-  // SPA fallback excluding /api/*
+  // SPA fallback excluding /api/* and /.well-known/*
   app.get('/{*splat}', (req, res, next) => {
     if (req.path.startsWith('/api')) {
       res.status(404).json({ ok: false, error: 'Ruta API no encontrada.' });
+      return;
+    }
+    if (req.path.startsWith('/.well-known/')) {
+      res.status(404).json({ ok: false, error: 'Archivo well-known no encontrado.' });
       return;
     }
     const indexHtml = path.join(distPath, 'index.html');

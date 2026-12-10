@@ -1,4 +1,4 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import {
   Wallet,
   Building2,
@@ -24,14 +24,21 @@ interface WalletTabPanelProps {
   business: BusinessRecord;
   orders: OrderRecord[];
   transactions: WalletTransaction[];
-  onSaveReceiverAccount: (account: ReceiverBankAccount) => void;
-  onSaveBillingConfig: (config: AtenntoBillingConfig) => void;
-  onRequestBankTransfer: (businessId: string, amount: number) => void;
+  onSaveReceiverAccount: (
+    account: ReceiverBankAccount,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onSaveBillingConfig: (
+    config: AtenntoBillingConfig,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onRequestBankTransfer: (
+    businessId: string,
+    amount: number,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onCrossMembershipFromBalance: (
     businessId: string,
     amount: number,
     planLabel: string,
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
 }
 
 export function WalletTabPanel({
@@ -95,10 +102,14 @@ export function WalletTabPanel({
     business.billingConfig?.autoCrossBalance ?? true,
   );
   const [billingFeedback, setBillingFeedback] = useState<string | null>(null);
+  const [billingError, setBillingError] = useState<string | null>(null);
   const [payoutFeedback, setPayoutFeedback] = useState<string | null>(null);
   const [payoutError, setPayoutError] = useState<string | null>(null);
+  const lastBizIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const switched = lastBizIdRef.current !== business.id;
+    lastBizIdRef.current = business.id;
     setBank(business.receiverAccount?.bank ?? 'Bancolombia');
     setAccountType(business.receiverAccount?.accountType ?? 'Ahorros');
     setAccountNumber(
@@ -115,14 +126,17 @@ export function WalletTabPanel({
     setBillingMethod(business.billingConfig?.method ?? 'Nequi (Wompi)');
     setBillingRef(business.billingConfig?.reference ?? '');
     setAutoCrossBalance(business.billingConfig?.autoCrossBalance ?? true);
-    setBankFeedback(null);
-    setBankError(null);
-    setBillingFeedback(null);
-    setPayoutFeedback(null);
-    setPayoutError(null);
+    if (switched) {
+      setBankFeedback(null);
+      setBankError(null);
+      setBillingFeedback(null);
+      setBillingError(null);
+      setPayoutFeedback(null);
+      setPayoutError(null);
+    }
   }, [business]);
 
-  const handleSaveBank = (e: FormEvent) => {
+  const handleSaveBank = async (e: FormEvent) => {
     e.preventDefault();
     setBankError(null);
     setBankFeedback(null);
@@ -140,33 +154,49 @@ export function WalletTabPanel({
       return;
     }
 
-    onSaveReceiverAccount({
+    const result = await onSaveReceiverAccount({
       bank,
       accountType,
       accountNumber: trimmedAcc,
       holderName: holderName.trim(),
       documentId: trimmedDoc,
     });
+    if (result && result.ok === false) {
+      setBankError(
+        result.error ||
+          'No se pudo guardar la cuenta receptora en el servidor SQLite.',
+      );
+      return;
+    }
     const maskedAcc = maskSensitiveValue(trimmedAcc);
     setAccountNumber(maskedAcc);
     setDocumentId(maskSensitiveValue(trimmedDoc));
     setBankFeedback(
-      `Cuenta ${bank} (${maskedAcc}) guardada y cifrada para dispersión de ventas.`,
+      `Cuenta ${bank} (${maskedAcc}) guardada y cifrada en el servidor para dispersión de ventas.`,
     );
   };
 
-  const handleSaveBilling = (e: FormEvent) => {
+  const handleSaveBilling = async (e: FormEvent) => {
     e.preventDefault();
-    onSaveBillingConfig({
+    setBillingError(null);
+    setBillingFeedback(null);
+    const result = await onSaveBillingConfig({
       method: billingMethod,
       reference: billingRef.trim() || 'Vinculado vía Wompi',
       autoCrossBalance,
     });
-    setBillingFeedback('Configuración de pagos a ATENNTO actualizada.');
+    if (result && result.ok === false) {
+      setBillingError(
+        result.error ||
+          'No se pudo guardar la configuración de pagos en el servidor.',
+      );
+      return;
+    }
+    setBillingFeedback('Configuración de pagos a ATENNTO guardada en el servidor.');
     window.setTimeout(() => setBillingFeedback(null), 3000);
   };
 
-  const handleTransferClick = () => {
+  const handleTransferClick = async () => {
     setPayoutError(null);
     setPayoutFeedback(null);
 
@@ -181,9 +211,15 @@ export function WalletTabPanel({
       return;
     }
 
-    onRequestBankTransfer(business.id, availableBalance);
+    const res = await onRequestBankTransfer(business.id, availableBalance);
+    if (res && res.ok === false) {
+      setPayoutError(
+        res.error || 'No se pudo registrar el corte de ventas en SQLite.',
+      );
+      return;
+    }
     setPayoutFeedback(
-      `Transferencia por ${formatCop(availableBalance)} enviada a ${business.receiverAccount.bank} (${maskSensitiveValue(business.receiverAccount.accountNumber)}).`,
+      `Transferencia por ${formatCop(availableBalance)} registrada en SQLite hacia ${business.receiverAccount.bank} (${maskSensitiveValue(business.receiverAccount.accountNumber)}).`,
     );
   };
 
@@ -191,7 +227,7 @@ export function WalletTabPanel({
   const planNameLabel =
     business.plan.charAt(0).toUpperCase() + business.plan.slice(1);
 
-  const handleCrossOffsetClick = () => {
+  const handleCrossOffsetClick = async () => {
     setPayoutError(null);
     setPayoutFeedback(null);
     if (planCost <= 0) {
@@ -204,9 +240,19 @@ export function WalletTabPanel({
       );
       return;
     }
-    onCrossMembershipFromBalance(business.id, planCost, planNameLabel);
+    const res = await onCrossMembershipFromBalance(
+      business.id,
+      planCost,
+      planNameLabel,
+    );
+    if (res && res.ok === false) {
+      setPayoutError(
+        res.error || 'No se pudo registrar el cruce de membresía en SQLite.',
+      );
+      return;
+    }
     setPayoutFeedback(
-      `Cruce aplicado: ${formatCop(planCost)} descontados de tu saldo para cubrir Plan ${planNameLabel}.`,
+      `Cruce aplicado y guardado en SQLite: ${formatCop(planCost)} descontados de tu saldo para cubrir Plan ${planNameLabel}.`,
     );
   };
 
@@ -470,6 +516,22 @@ export function WalletTabPanel({
               </div>
             </div>
 
+            {billingError && (
+              <p
+                role="alert"
+                className="text-xs text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-lg px-3 py-2"
+              >
+                {billingError}
+              </p>
+            )}
+            {billingError && (
+              <p
+                role="alert"
+                className="text-xs text-[#6B1724] bg-rose-50 border border-[#6B1724]/25 rounded-lg px-3 py-2"
+              >
+                {billingError}
+              </p>
+            )}
             {billingFeedback && (
               <p
                 role="status"

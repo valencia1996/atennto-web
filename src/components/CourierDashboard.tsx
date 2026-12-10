@@ -395,13 +395,16 @@ export function CourierDashboard({
 
   // Referencia volátil en RAM únicamente (jamás persistida en localStorage) para intentos durante la misma sesión sin señal
   const volatileSessionPinRef = useRef<Record<string, string>>({});
+  const flushingOfflineQueueRef = useRef(false);
 
   const flushOfflineOtpQueue = async () => {
+    if (flushingOfflineQueueRef.current) return;
     const currentQueue = readOfflineOtpQueue();
     const myPending = currentQueue.filter((q) => q.courierId === courier.id);
     if (myPending.length === 0) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
+    flushingOfflineQueueRef.current = true;
     setIsFlushingOfflineQueue(true);
     let syncedCount = 0;
     let needsPinReentryCount = 0;
@@ -409,88 +412,92 @@ export function CourierDashboard({
       (q) => q.courierId !== courier.id,
     );
 
-    for (const item of myPending) {
-      const targetOrder = orders.find(
-        (o) => o.id === item.orderId || o.code === item.orderCode,
-      );
-      if (targetOrder && targetOrder.status === 'Entregado') {
-        delete volatileSessionPinRef.current[item.orderId];
-        continue;
-      }
-
-      const volatilePin = (
-        volatileSessionPinRef.current[item.orderId] ||
-        otpInputs[item.orderId] ||
-        ''
-      )
-        .replace(/\D/g, '')
-        .trim();
-
-      if (!/^\d{4}$/.test(volatilePin)) {
-        needsPinReentryCount += 1;
-        remaining.push(item);
-        setOtpErrors((prev) => ({
-          ...prev,
-          [item.orderId]:
-            'Señal recuperada: por seguridad, vuelve a ingresar el PIN OTP de 4 dígitos del cliente para validar esta entrega en el servidor.',
-        }));
-        continue;
-      }
-
-      try {
-        const res = await onAdvanceRouteStage(
-          item.orderId,
-          'Entregado',
-          volatilePin,
-          item.cashCollectedCop,
+    try {
+      for (const item of myPending) {
+        const targetOrder = orders.find(
+          (o) => o.id === item.orderId || o.code === item.orderCode,
         );
-        if (!res || res.ok) {
-          syncedCount += 1;
+        if (targetOrder && targetOrder.status === 'Entregado') {
           delete volatileSessionPinRef.current[item.orderId];
-          setOfflineCache(removeOfflineRouteCacheEntry(item.orderId));
-          setOtpInputs((prev) => {
-            const next = { ...prev };
-            delete next[item.orderId];
-            return next;
-          });
-          setCashInputs((prev) => {
-            const next = { ...prev };
-            delete next[item.orderId];
-            return next;
-          });
-          setOtpErrors((prev) => {
-            if (!prev[item.orderId]) return prev;
-            const next = { ...prev };
-            delete next[item.orderId];
-            return next;
-          });
-        } else if (isLikelyNetworkFailure(null, res.error, res.networkError)) {
-          remaining.push(item);
-        } else {
-          delete volatileSessionPinRef.current[item.orderId];
-          setOtpErrors((prev) => ({
-            ...prev,
-            [item.orderId]:
-              res.error ||
-              'El servidor rechazó la confirmación que estaba en cola. Verifica el PIN y el efectivo.',
-          }));
+          continue;
         }
-      } catch (err) {
-        if (isLikelyNetworkFailure(err)) {
+
+        const volatilePin = (
+          volatileSessionPinRef.current[item.orderId] ||
+          otpInputs[item.orderId] ||
+          ''
+        )
+          .replace(/\D/g, '')
+          .trim();
+
+        if (!/^\d{4}$/.test(volatilePin)) {
+          needsPinReentryCount += 1;
           remaining.push(item);
-        } else {
           setOtpErrors((prev) => ({
             ...prev,
             [item.orderId]:
-              'Error al enviar la confirmación en cola. Revisa los datos e intenta de nuevo.',
+              'Señal recuperada: por seguridad, vuelve a ingresar el PIN OTP de 4 dígitos del cliente para validar esta entrega en el servidor.',
           }));
+          continue;
+        }
+
+        try {
+          const res = await onAdvanceRouteStage(
+            item.orderId,
+            'Entregado',
+            volatilePin,
+            item.cashCollectedCop,
+          );
+          if (!res || res.ok) {
+            syncedCount += 1;
+            delete volatileSessionPinRef.current[item.orderId];
+            setOfflineCache(removeOfflineRouteCacheEntry(item.orderId));
+            setOtpInputs((prev) => {
+              const next = { ...prev };
+              delete next[item.orderId];
+              return next;
+            });
+            setCashInputs((prev) => {
+              const next = { ...prev };
+              delete next[item.orderId];
+              return next;
+            });
+            setOtpErrors((prev) => {
+              if (!prev[item.orderId]) return prev;
+              const next = { ...prev };
+              delete next[item.orderId];
+              return next;
+            });
+          } else if (isLikelyNetworkFailure(null, res.error, res.networkError)) {
+            remaining.push(item);
+          } else {
+            delete volatileSessionPinRef.current[item.orderId];
+            setOtpErrors((prev) => ({
+              ...prev,
+              [item.orderId]:
+                res.error ||
+                'El servidor rechazó la confirmación que estaba en cola. Verifica el PIN y el efectivo.',
+            }));
+          }
+        } catch (err) {
+          if (isLikelyNetworkFailure(err)) {
+            remaining.push(item);
+          } else {
+            setOtpErrors((prev) => ({
+              ...prev,
+              [item.orderId]:
+                'Error al enviar la confirmación en cola. Revisa los datos e intenta de nuevo.',
+            }));
+          }
         }
       }
-    }
 
-    saveOfflineOtpQueue(remaining);
-    setOfflineOtpQueue(remaining);
-    setIsFlushingOfflineQueue(false);
+      saveOfflineOtpQueue(remaining);
+      setOfflineOtpQueue(remaining);
+    } finally {
+      flushingOfflineQueueRef.current = false;
+      setIsFlushingOfflineQueue(false);
+    }
 
     if (syncedCount > 0) {
       setOfflineQueueNotice(
@@ -503,16 +510,19 @@ export function CourierDashboard({
     }
   };
 
+  const flushOfflineOtpQueueRef = useRef(flushOfflineOtpQueue);
+  flushOfflineOtpQueueRef.current = flushOfflineOtpQueue;
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOfflineMode(false);
-      void flushOfflineOtpQueue();
+      void flushOfflineOtpQueueRef.current();
     };
     const handleOffline = () => setIsOfflineMode(true);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
-      void flushOfflineOtpQueue();
+      void flushOfflineOtpQueueRef.current();
     }
     return () => {
       window.removeEventListener('online', handleOnline);

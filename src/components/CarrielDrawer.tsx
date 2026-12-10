@@ -725,10 +725,12 @@ export function CarrielDrawer({
           entidadNombre: resolvedBuyer.nombre,
           integritySignature: orderRes.wompiIntegritySignature ?? null,
           onResult: (status, savedTx) => {
-            if (status === 'APPROVED') {
+            if (status === 'APPROVED' || status === 'PENDING') {
+              // Sin mutación optimista: el pedido queda en verificación hasta que
+              // POST /api/wompi/webhook confirme y actualice SQLite en el servidor.
               onConfirmCarrielCheckout({
                 ...basePayload,
-                paidOnline: true,
+                paidOnline: false,
                 wompiTransactionId: savedTx.id,
                 wompiReference: reference,
                 wompiPaymentMethodType: savedTx.metodoPago,
