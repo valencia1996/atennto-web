@@ -156,6 +156,24 @@ function parseOptionalCoord(raw: string, min: number, max: number): number | und
   return Number(num.toFixed(6));
 }
 
+function normalizeExcelColombiaPhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits) return '';
+  if (digits.startsWith('57')) {
+    const rest = digits.slice(2).replace(/^0+/, '');
+    if (rest.length === 10 && rest.startsWith('3')) {
+      return `57${rest}`;
+    }
+    return digits;
+  }
+  if (digits.length === 10 && digits.startsWith('3')) {
+    return `57${digits}`;
+  }
+  return digits;
+}
+
 function parseTagsCell(raw: string): string[] {
   if (!raw.trim()) return [];
   const parts = raw
@@ -387,7 +405,7 @@ export async function parseBusinessesExcelFile(
     const rawPlan = getCell(rawRow, 'plan');
     const rawEstado = getCell(rawRow, 'estado');
     const rawDireccion = getCell(rawRow, 'direccion');
-    const rawTelefono = getCell(rawRow, 'telefono');
+    const rawTelefono = normalizeExcelColombiaPhone(getCell(rawRow, 'telefono'));
     const rawDescripcion = getCell(rawRow, 'descripcion');
     const rawHorario = getCell(rawRow, 'horario');
     const rawEmail = getCell(rawRow, 'email').toLowerCase();

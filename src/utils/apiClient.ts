@@ -502,6 +502,8 @@ export interface ServerOrderRecord {
   customer_phone: string;
   customer_address: string;
   zone: string;
+  delivery_lat?: number | null;
+  delivery_lng?: number | null;
   items: ServerOrderItem[];
   merchant_splits?: ServerOrderMerchantSplit[];
   subtotal: number;
@@ -709,6 +711,100 @@ export async function apiUpdateCourier(
   };
 }
 
+export type ServerCourierRadarStatus =
+  | 'en_linea'
+  | 'sin_senal_reciente'
+  | 'desconectado';
+
+export interface ServerCourierRadarEntry {
+  id: string;
+  nombre: string;
+  telefono: string;
+  transportMode: string;
+  placa?: string;
+  status: string;
+  inService: boolean;
+  lat: number | null;
+  lng: number | null;
+  gpsAccuracy: number | null;
+  lastReportedAtMs: number | null;
+  lastReportedIso: string | null;
+  lastReportedColombia: string | null;
+  minutesSinceReport: number | null;
+  radarStatus: ServerCourierRadarStatus;
+  gpsHistory: Array<{
+    id: string;
+    lat: number;
+    lng: number;
+    gpsUpdatedAt: number;
+    accuracy?: number;
+    orderCode?: string;
+    stage?: string;
+    source?: string;
+  }>;
+}
+
+export async function apiPostCourierLocation(payload: {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  orderCode?: string;
+  stage?: string;
+  source?: 'gps' | 'manual';
+}): Promise<{
+  ok: boolean;
+  recordedAtMs?: number;
+  recordedAtColombia?: string | null;
+  status?: number;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    recordedAtMs?: number;
+    recordedAtColombia?: string | null;
+    error?: string;
+  }>('/api/couriers/location', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    recordedAtMs: res.data?.recordedAtMs,
+    recordedAtColombia: res.data?.recordedAtColombia,
+    status: res.status,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiFetchAdminCourierRadar(): Promise<{
+  ok: boolean;
+  generatedAtMs?: number;
+  generatedAtColombia?: string | null;
+  couriers: ServerCourierRadarEntry[];
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    generatedAtMs?: number;
+    generatedAtColombia?: string | null;
+    couriers?: ServerCourierRadarEntry[];
+    error?: string;
+  }>('/api/admin/couriers/radar');
+  if (!res.ok || !res.data?.ok || !Array.isArray(res.data.couriers)) {
+    return {
+      ok: false,
+      couriers: [],
+      error: res.error || res.data?.error,
+    };
+  }
+  return {
+    ok: true,
+    generatedAtMs: res.data.generatedAtMs,
+    generatedAtColombia: res.data.generatedAtColombia,
+    couriers: res.data.couriers,
+  };
+}
+
 export interface ServerWalletTransaction {
   id: string;
   courierId: string;
@@ -905,6 +1001,36 @@ export async function apiFetchAdminPqrs(): Promise<{
     return { ok: false, tickets: [], error: res.error || res.data?.error };
   }
   return { ok: true, tickets: res.data.tickets };
+}
+
+export type PqrsAdminUpdateStatus = 'en_tramite' | 'resuelto' | 'cerrado';
+
+export async function apiUpdateAdminPqrs(
+  ticketId: number | string,
+  payload: {
+    status: PqrsAdminUpdateStatus;
+    admin_response: string;
+  },
+): Promise<{
+  ok: boolean;
+  status: number;
+  ticket?: PqrsTicketResponse;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    ticket?: PqrsTicketResponse;
+    error?: string;
+  }>(`/api/admin/pqrs/${encodeURIComponent(String(ticketId))}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.status === 200 && res.data?.ok && res.data?.ticket),
+    status: res.status,
+    ticket: res.data?.ticket,
+    error: res.error || res.data?.error,
+  };
 }
 
 export async function apiFetchAdminLegalConsents(): Promise<{
@@ -1105,6 +1231,64 @@ export async function apiSaveSiteSettings(
   };
 }
 
+export interface CocoOfficialContext {
+  historyTourism: string;
+  newsEvents: string;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export async function apiFetchAdminCocoContext(): Promise<{
+  ok: boolean;
+  context?: CocoOfficialContext;
+  limits?: {
+    historyTourismMaxChars: number;
+    newsEventsMaxChars: number;
+  };
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    context?: CocoOfficialContext;
+    limits?: {
+      historyTourismMaxChars: number;
+      newsEventsMaxChars: number;
+    };
+    error?: string;
+  }>('/api/admin/coco-context');
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    context: res.data?.context,
+    limits: res.data?.limits,
+    error: res.error || res.data?.error,
+  };
+}
+
+export async function apiSaveAdminCocoContext(payload: {
+  historyTourism: string;
+  newsEvents: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  context?: CocoOfficialContext;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    context?: CocoOfficialContext;
+    error?: string;
+  }>('/api/admin/coco-context', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.status === 200 && res.data?.ok),
+    status: res.status,
+    context: res.data?.context,
+    error: res.error || res.data?.error,
+  };
+}
+
 // ==================== CUMPLIMIENTO LEGAL (LEY 1581 & PQRS) ====================
 
 export async function apiRecordLegalConsent(payload: {
@@ -1163,6 +1347,10 @@ export interface PqrsTicketResponse {
   status: string;
   due_date_utc: string;
   created_at_utc: string;
+  admin_response?: string | null;
+  responded_by?: string | null;
+  responded_at_col?: string | null;
+  updated_at_utc?: string | null;
 }
 
 export async function apiSubmitPqrs(payload: {
@@ -1676,6 +1864,39 @@ export async function apiChangeOwnPassword(payload: {
     error: res.error || res.data?.error,
   };
 }
+
+export async function apiReconcileWompiPayment(payload: {
+  reference?: string;
+  transactionId?: string;
+}): Promise<{
+  ok: boolean;
+  wompiStatus?: string;
+  status?: string;
+  payment_status?: string;
+  reconciledViaApi?: boolean;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    ok: boolean;
+    wompiStatus?: string;
+    status?: string;
+    payment_status?: string;
+    reconciledViaApi?: boolean;
+    error?: string;
+  }>('/api/wompi/reconcile', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(res.ok && res.data?.ok),
+    wompiStatus: res.data?.wompiStatus,
+    status: res.data?.status,
+    payment_status: res.data?.payment_status,
+    reconciledViaApi: res.data?.reconciledViaApi,
+    error: res.error || res.data?.error,
+  };
+}
+
 
 
 

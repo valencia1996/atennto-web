@@ -48,7 +48,7 @@ import {
   type PaymentMethodId,
 } from '../data/directory';
 import { CarrielIcon } from './CarrielIcon';
-import { CheckoutLocationMap } from './LeafletMapViews';
+import { LazyCheckoutLocationMap } from './LazyLeafletMaps';
 import { ResilientImage } from './ResilientImage';
 import { MerchantKybSeal } from './MerchantKybSeal';
 import type { WompiPaymentRequest } from '../utils/wompiGateway';
@@ -453,40 +453,69 @@ export function CarrielDrawer({
     setDeliveryLng(coords.lng);
   }, [primaryZoneId, hasCustomPin]);
 
+  const handleResetPinToZone = () => {
+    const coords = getZoneCoordinates(primaryZoneId);
+    setDeliveryLat(coords.lat);
+    setDeliveryLng(coords.lng);
+    setHasCustomPin(false);
+    setGpsNotice(
+      'Pin restablecido a las coordenadas base de la zona seleccionada.',
+    );
+  };
+
   const handleCaptureGps = () => {
     setGpsNotice(null);
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      const fallback = getZoneCoordinates(primaryZoneId);
+      setDeliveryLat(fallback.lat);
+      setDeliveryLng(fallback.lng);
       setGpsNotice(
-        'Tu navegador no soporta GPS automático. Arrastra el pin rojo en el mapa hasta tu casa o finca.',
+        'Tu navegador no soporta GPS automático. Usamos las coordenadas base de la vereda; puedes tocar o mover el pin en el mapa.',
       );
       return;
     }
     setGpsLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGpsLoading(false);
-        const nextLat = Number(pos.coords.latitude.toFixed(6));
-        const nextLng = Number(pos.coords.longitude.toFixed(6));
-        setDeliveryLat(nextLat);
-        setDeliveryLng(nextLng);
-        setHasCustomPin(true);
+    const applySuccess = (pos: GeolocationPosition, isApprox = false) => {
+      setGpsLoading(false);
+      const nextLat = Number(pos.coords.latitude.toFixed(6));
+      const nextLng = Number(pos.coords.longitude.toFixed(6));
+      setDeliveryLat(nextLat);
+      setDeliveryLng(nextLng);
+      setHasCustomPin(true);
+      setGpsNotice(
+        isApprox
+          ? `Ubicación aproximada capturada (±${Math.round(pos.coords.accuracy)} m). Ajusta el pin si hace falta.`
+          : `Ubicación GPS capturada (±${Math.round(pos.coords.accuracy)} m). Puedes ajustar el pin si hace falta.`,
+      );
+    };
+    const applyFinalFailure = (err: GeolocationPositionError) => {
+      setGpsLoading(false);
+      if (err.code === 1) {
         setGpsNotice(
-          `Ubicación GPS capturada (±${Math.round(pos.coords.accuracy)} m). Puedes ajustar el pin si hace falta.`,
+          'Permiso de ubicación denegado. Puedes mover el pin manualmente o usar las coordenadas base de la vereda sin problema.',
+        );
+      } else {
+        setGpsNotice(
+          'Señal GPS débil en la zona. Mantenemos las coordenadas base de la vereda; toca el mapa para ajustar tu pin o continúa tu pedido.',
+        );
+      }
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => applySuccess(pos, false),
+      (err) => {
+        if (err.code === 1) {
+          applyFinalFailure(err);
+          return;
+        }
+        // Fallback rural de baja potencia/red cuando el satélite tarda o hay señal débil
+        navigator.geolocation.getCurrentPosition(
+          (pos) => applySuccess(pos, true),
+          applyFinalFailure,
+          { enableHighAccuracy: false, maximumAge: 180000, timeout: 5000 },
         );
       },
-      (err) => {
-        setGpsLoading(false);
-        if (err.code === 1) {
-          setGpsNotice(
-            'Permiso de ubicación denegado. Arrastra el pin en el mapa para señalar tu entrega.',
-          );
-        } else {
-          setGpsNotice(
-            'No fue posible obtener señal GPS precisa. Ubica tu punto tocando o arrastrando el marcador.',
-          );
-        }
-      },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 },
+      { enableHighAccuracy: true, maximumAge: 45000, timeout: 6000 },
     );
   };
 
@@ -1719,9 +1748,14 @@ export function CarrielDrawer({
                       </button>
                     </div>
 
-                    <CheckoutLocationMap
+                    <LazyCheckoutLocationMap
                       lat={deliveryLat}
                       lng={deliveryLng}
+                      zoneLabel={
+                        summary.freightRoutes[0]?.zonaLabel ??
+                        CISNEROS_DELIVERY_ZONES[0].label
+                      }
+                      onResetToZone={handleResetPinToZone}
                       onChangeCoords={(lat, lng) => {
                         setDeliveryLat(lat);
                         setDeliveryLng(lng);

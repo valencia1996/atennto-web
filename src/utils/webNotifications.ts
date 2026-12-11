@@ -227,6 +227,40 @@ export function formatQuietTime12h(hhmm: string): string {
  * Evalúa si la hora actual está dentro del horario de silencio configurado,
  * soportando correctamente rangos nocturnos que cruzan la medianoche (ej. 21:00 -> 07:00).
  */
+function getColombiaClockParts(now: Date): { minutes: number; dayIndex: QuietDayIndex } {
+  try {
+    const timeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Bogota',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(now);
+    const weekdayShort = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Bogota',
+      weekday: 'short',
+    }).format(now);
+    const dayMap: Record<string, QuietDayIndex> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    return {
+      minutes: parseTimeToMinutes(timeParts),
+      dayIndex: dayMap[weekdayShort] ?? (now.getUTCDay() as QuietDayIndex),
+    };
+  } catch {
+    const co = new Date(now.getTime() - 5 * 60 * 60 * 1000);
+    return {
+      minutes: co.getUTCHours() * 60 + co.getUTCMinutes(),
+      dayIndex: co.getUTCDay() as QuietDayIndex,
+    };
+  }
+}
+
 export function isWithinQuietHours(
   config: QuietHoursConfig | undefined,
   now: Date = new Date(),
@@ -235,8 +269,7 @@ export function isWithinQuietHours(
 
   const startMin = parseTimeToMinutes(config.startTime);
   const endMin = parseTimeToMinutes(config.endTime);
-  const currentMin = now.getHours() * 60 + now.getMinutes();
-  const today = now.getDay() as QuietDayIndex;
+  const { minutes: currentMin, dayIndex: today } = getColombiaClockParts(now);
 
   if (startMin === endMin) {
     return config.days.includes(today);

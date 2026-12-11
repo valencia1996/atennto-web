@@ -132,6 +132,31 @@ server {
 
     client_max_body_size 15M;
 
+    # Bloqueo estricto de archivos sensibles y base de datos SQLite
+    location ~ /\.(env|git|htaccess|htpasswd) {
+        deny all;
+        return 404;
+    }
+
+    location ^~ /data/ {
+        deny all;
+        return 404;
+    }
+
+    # Webhook Wompi: sin caché, sin buffering y con timeout holgado (excluir de challenges WAF/Cloudflare)
+    location = /api/wompi/webhook {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        proxy_read_timeout 30s;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;

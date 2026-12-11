@@ -27,17 +27,17 @@ interface CocoAssistantProps {
 const COCO_FAB_MINIMIZED_KEY = 'atennto_coco_fab_minimized_v1';
 
 const STARTER_PROMPTS = [
-  '¿Dónde comer comida típica cerca de la estación?',
-  '¿Quién hace paseos en marranos sobre rieles?',
-  '¿Qué peluquerías, consultorios o veterinarias atienden con cita?',
-  '¿Qué charcos o planes naturales recomiendas?',
+  '¿Qué restaurantes están abiertos hoy?',
+  'Busco un servicio con cita previa',
+  '¿Qué lugares históricos conocer en Cisneros?',
+  '¿Cómo pido un domicilio en el Carriel?',
 ];
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome',
   role: 'model',
   mood: 'amable',
-  text: '¡Hola! Soy COCO. Pregúntame qué comer, dónde dormir o qué hacer hoy en Cisneros.',
+  text: '¡Hola! Soy Cocoliso, tu guía en ATENNTO. Pregúntame qué comer, qué servicios con cita hay disponibles o cómo pedir en Cisneros.',
 };
 
 export function CocoAssistant({
@@ -131,7 +131,7 @@ export function CocoAssistant({
       if (!result.ok || !result.reply) {
         throw new Error(
           result.error ||
-            'No fue posible obtener respuesta de COCO. Verifica que el servidor esté activo.',
+            'No fue posible obtener respuesta de Cocoliso. Verifica que el servidor esté activo.',
         );
       }
 
@@ -150,7 +150,7 @@ export function CocoAssistant({
       const msg =
         err instanceof Error
           ? err.message
-          : 'Ocurrió un inconveniente al consultar a COCO.';
+          : 'Ocurrió un inconveniente al consultar a Cocoliso.';
       setError(msg);
     } finally {
       setIsLoading(false);
@@ -186,8 +186,8 @@ export function CocoAssistant({
           <button
             type="button"
             onClick={() => onOpenChange(true)}
-            aria-label="Abrir chat con COCO — Guía Local de ATENNTO"
-            title="Pregúntale a COCO · Guía Local"
+            aria-label="Abrir chat con Cocoliso, tu guía en ATENNTO"
+            title="Pregúntale a Cocoliso · Tu guía en ATENNTO"
             className="group relative inline-flex items-center justify-center w-14 h-14 rounded-full bg-[#6B1724] hover:bg-[#58121D] text-white shadow-xl border-2 border-white transition-transform duration-150 hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1724]"
           >
             <span className="w-11 h-11 rounded-full overflow-hidden bg-[#F8F9FA]">
@@ -195,7 +195,7 @@ export function CocoAssistant({
                 src={COCO_AVATARS.amable.src}
                 alt={COCO_AVATARS.amable.alt}
                 className="w-full h-full object-cover object-top"
-                fallbackLabel="COCO"
+                fallbackLabel="Cocoliso"
               />
             </span>
             <span
@@ -206,8 +206,8 @@ export function CocoAssistant({
           <button
             type="button"
             onClick={() => setFabMinimized(true)}
-            aria-label="Ocultar botón flotante de COCO"
-            title="Ocultar acceso flotante de COCO"
+            aria-label="Ocultar botón flotante de Cocoliso"
+            title="Ocultar acceso flotante de Cocoliso"
             className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-white/95 hover:bg-rose-50 text-slate-500 hover:text-[#6B1724] border border-slate-200 shadow-sm transition-colors shrink-0"
           >
             <X className="w-3 h-3" aria-hidden="true" />
@@ -243,10 +243,10 @@ export function CocoAssistant({
                     id="coco-modal-title"
                     className="font-display text-sm font-bold break-words leading-snug"
                   >
-                    COCO — El Sobrino Piloso
+                    Cocoliso, tu guía
                   </h3>
                   <p className="text-xs text-rose-100 break-words leading-snug">
-                    {activeAvatar.label} · Cisneros
+                    Tu guía en ATENNTO
                   </p>
                 </div>
               </div>
@@ -256,7 +256,7 @@ export function CocoAssistant({
                   type="button"
                   onClick={handleReset}
                   title="Reiniciar conversación"
-                  aria-label="Reiniciar conversación con COCO"
+                  aria-label="Reiniciar conversación con Cocoliso"
                   className="p-2 rounded-lg text-rose-100 hover:text-white hover:bg-white/10 transition-colors"
                 >
                   <RotateCcw className="w-4 h-4" aria-hidden="true" />
@@ -264,7 +264,7 @@ export function CocoAssistant({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  aria-label="Cerrar chat de COCO"
+                  aria-label="Cerrar chat de Cocoliso"
                   className="p-2 rounded-lg text-rose-100 hover:text-white hover:bg-white/10 transition-colors"
                 >
                   <X className="w-5 h-5" aria-hidden="true" />
@@ -344,7 +344,7 @@ export function CocoAssistant({
                     />
                   </div>
                   <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-500">
-                    COCO está consultando el directorio en vivo de Cisneros...
+                    Cocoliso está consultando el directorio en vivo de ATENNTO...
                   </div>
                 </div>
               )}
@@ -390,8 +390,8 @@ export function CocoAssistant({
                 onFocus={() => setIsInputFocused(true)}
                 onBlur={() => setIsInputFocused(false)}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Pregúntale a COCO por comercios o turismo..."
-                aria-label="Escribe tu pregunta para COCO"
+                placeholder="Pregúntale a Cocoliso por comercios, citas o envíos..."
+                aria-label="Escribe tu pregunta para Cocoliso"
                 disabled={isLoading}
                 className="flex-1 min-w-0 px-3.5 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#6B1724] disabled:opacity-60"
               />

@@ -24,10 +24,29 @@ import {
 } from '../data/directory';
 import { getBusinessAttentionStats } from './CocoStamp';
 import {
+  CISNEROS_NORDESTE_BOUNDS,
   ESRI_SATELLITE_URL,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
   OSM_STREETS_URL,
+  parseSafeCoordinates,
   type BaseMapLayerMode,
-} from './LiveOperationsMap';
+} from '../utils/mapHelpers';
+import {
+  MapSignalFallbackNotice,
+  ensureSafeLeafletDefaultIcon,
+  useTileResilience,
+} from './mapResilience';
+
+ensureSafeLeafletDefaultIcon();
+
+const MAX_PUBLIC_MAP_PINS = 120;
+const PLAN_PIN_PRIORITY: Record<BusinessPlan, number> = {
+  padrino: 4,
+  socio: 3,
+  parcero: 2,
+  vecino: 1,
+};
 
 declare global {
   interface Window {
@@ -114,39 +133,13 @@ const PLAN_VISUAL_META: Record<
 const PUBLIC_PIN_ICON_CACHE = new Map<string, L.DivIcon>();
 
 /**
- * Devuelve coordenadas exactas del comercio o genera una coordenada dispersa
- * determinística alrededor del parque principal de Cisneros (6.5385, -75.0877)
- * si el comercio aún no tiene lat/lng registrados.
+ * Extrae coordenadas válidas reales del comercio, ignorando de forma segura
+ * valores nulos, vacíos (""), NaN, (0,0) o fuera de rango geográfico.
  */
-function resolveDispersedBusinessCoords(
+function resolveValidatedBusinessCoords(
   biz: BusinessRecord,
-  fallbackIndex: number,
-): { lat: number; lng: number } {
-  if (
-    typeof biz.lat === 'number' &&
-    Number.isFinite(biz.lat) &&
-    typeof biz.lng === 'number' &&
-    Number.isFinite(biz.lng) &&
-    Math.abs(biz.lat) > 0.1 &&
-    Math.abs(biz.lng) > 0.1
-  ) {
-    return { lat: biz.lat, lng: biz.lng };
-  }
-
-  let hash = 2166136261 ^ fallbackIndex;
-  const seed = `${biz.id}::${biz.nombre}`;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const normalized = (hash >>> 0) / 0xffffffff;
-  const angle = normalized * Math.PI * 2 + fallbackIndex * 0.65;
-  const radius = 0.00055 + ((fallbackIndex % 7) * 0.00024 + (normalized % 0.0006));
-
-  return {
-    lat: Number((CISNEROS_PARK_COORDS.lat + Math.cos(angle) * radius).toFixed(6)),
-    lng: Number((CISNEROS_PARK_COORDS.lng + Math.sin(angle) * radius).toFixed(6)),
-  };
+): { lat: number; lng: number } | null {
+  return parseSafeCoordinates(biz.lat, biz.lng, biz.mapsQuery);
 }
 
 function getPublicBusinessPinIcon(plan: BusinessPlan): L.DivIcon {
@@ -414,6 +407,7 @@ export function PublicCisnerosMapView({
   const [selectedCategory, setSelectedCategory] =
     useState<PublicMapCategoryId>('todos');
   const [mapLayer, setMapLayer] = useState<BaseMapLayerMode>('streets');
+  const tileResilience = useTileResilience(mapLayer);
   const [userLocation, setUserLocation] = useState<UserGpsLocation | null>(null);
   const [locatingGps, setLocatingGps] = useState(false);
   const [gpsFeedback, setGpsFeedback] = useState<string | null>(null);
@@ -425,20 +419,31 @@ export function PublicCisnerosMapView({
   const userLayerRef = useRef<L.LayerGroup | null>(null);
   const markerByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const currentLayerModeRef = useRef<BaseMapLayerMode>('streets');
+  const isMountedRef = useRef(true);
+  const openPopupTimerRef = useRef<number | null>(null);
   const onEnterLocalRef = useRef(onEnterLocal);
   onEnterLocalRef.current = onEnterLocal;
 
-  // Comercios activos del directorio con coordenadas exactas o dispersas en Cisneros
-  const activeBusinessesWithCoords = useMemo(
-    () =>
-      businesses
-        .filter((b) => isBusinessPubliclyActive(b))
-        .map((biz, idx) => ({
-          biz,
-          coords: resolveDispersedBusinessCoords(biz, idx),
-        })),
-    [businesses],
-  );
+  const tileHandlersRef = useRef({
+    onLoad: tileResilience.handleTileLoad,
+    onError: tileResilience.handleTileError,
+  });
+  tileHandlersRef.current = {
+    onLoad: tileResilience.handleTileLoad,
+    onError: tileResilience.handleTileError,
+  };
+
+  // Comercios activos con coordenadas válidas (ignora NaN, null, "", undefined y 0,0)
+  const activeBusinessesWithCoords = useMemo(() => {
+    const valid: Array<{ biz: BusinessRecord; coords: { lat: number; lng: number } }> = [];
+    for (const biz of businesses) {
+      if (!isBusinessPubliclyActive(biz)) continue;
+      const coords = resolveValidatedBusinessCoords(biz);
+      if (!coords) continue;
+      valid.push({ biz, coords });
+    }
+    return valid;
+  }, [businesses]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<PublicMapCategoryId, number> = {
@@ -472,6 +477,26 @@ export function PublicCisnerosMapView({
     });
   }, [activeBusinessesWithCoords, selectedCategory, searchQuery]);
 
+  // Tope seguro de pines simultáneos en móvil (priorizando plan + cercanía)
+  const visibleMapBusinesses = useMemo(() => {
+    if (filteredBusinesses.length <= MAX_PUBLIC_MAP_PINS) {
+      return filteredBusinesses;
+    }
+    const refPoint = userLocation ?? CISNEROS_PARK_COORDS;
+    return [...filteredBusinesses]
+      .sort((a, b) => {
+        const planDiff =
+          (PLAN_PIN_PRIORITY[b.biz.plan] ?? 0) -
+          (PLAN_PIN_PRIORITY[a.biz.plan] ?? 0);
+        if (planDiff !== 0) return planDiff;
+        return (
+          estimateRoadDistanceKm(refPoint, a.coords) -
+          estimateRoadDistanceKm(refPoint, b.coords)
+        );
+      })
+      .slice(0, MAX_PUBLIC_MAP_PINS);
+  }, [filteredBusinesses, userLocation]);
+
   const nearbyBusinesses = useMemo(() => {
     if (!userLocation) return [];
     return filteredBusinesses
@@ -489,7 +514,13 @@ export function PublicCisnerosMapView({
 
   const requestUserLocation = useCallback((isAutoInit = false) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsFeedback('Ubicación desactivada. Mostrando el centro de Cisneros');
+      if (isMountedRef.current) {
+        setGpsFeedback('Ubicación desactivada. Mostrando el centro de Cisneros');
+      }
+      return;
+    }
+
+    if (isAutoInit && !navigator.onLine) {
       return;
     }
 
@@ -498,64 +529,86 @@ export function PublicCisnerosMapView({
       setGpsFeedback(null);
     }
 
+    const onSuccess = (position: GeolocationPosition) => {
+      if (!isMountedRef.current) return;
+      const nextLoc: UserGpsLocation = {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: Math.round(position.coords.accuracy),
+      };
+      setUserLocation(nextLoc);
+      setLocatingGps(false);
+      setGpsFeedback(null);
+
+      const map = window.atenntoMap;
+      if (!map) return;
+
+      // Si el usuario está cerca de Cisneros (< 15 km), encuadrar su posición + comercios más cercanos
+      const distToCisnerosKm = estimateRoadDistanceKm(
+        nextLoc,
+        CISNEROS_PARK_COORDS,
+      );
+      if (distToCisnerosKm <= 15 && activeBusinessesRef.current.length > 0) {
+        const nearest = [...activeBusinessesRef.current]
+          .map((entry) => ({
+            ...entry,
+            dist: estimateRoadDistanceKm(nextLoc, entry.coords),
+          }))
+          .sort((a, b) => a.dist - b.dist)
+          .slice(0, 4);
+        const bounds = L.latLngBounds([
+          [nextLoc.lat, nextLoc.lng],
+          ...nearest.map(
+            (n) => [n.coords.lat, n.coords.lng] as [number, number],
+          ),
+        ]);
+        map.fitBounds(bounds, { padding: [55, 55], maxZoom: 17, animate: true });
+      } else {
+        map.flyTo([nextLoc.lat, nextLoc.lng], 16, { duration: 0.65 });
+      }
+    };
+
+    const onFinalFail = (err: GeolocationPositionError) => {
+      if (!isMountedRef.current) return;
+      setLocatingGps(false);
+      setGpsFeedback(
+        err.code === 1
+          ? 'Permiso de ubicación desactivado. Mostrando el centro de Cisneros.'
+          : 'Señal GPS débil en la zona. Mostrando el centro de Cisneros.',
+      );
+      const map = window.atenntoMap;
+      if (map && !isAutoInit) {
+        map.flyTo([CISNEROS_PARK_COORDS.lat, CISNEROS_PARK_COORDS.lng], 16, {
+          duration: 0.5,
+        });
+      }
+    };
+
     navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const nextLoc: UserGpsLocation = {
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracy: Math.round(position.coords.accuracy),
-        };
-        setUserLocation(nextLoc);
-        setLocatingGps(false);
-        setGpsFeedback(null);
-
-        const map = window.atenntoMap;
-        if (!map) return;
-
-        // Si el usuario está cerca de Cisneros (< 15 km), encuadrar su posición + comercios más cercanos
-        const distToCisnerosKm = estimateRoadDistanceKm(
-          nextLoc,
-          CISNEROS_PARK_COORDS,
-        );
-        if (distToCisnerosKm <= 15 && activeBusinessesRef.current.length > 0) {
-          const nearest = [...activeBusinessesRef.current]
-            .map((entry) => ({
-              ...entry,
-              dist: estimateRoadDistanceKm(nextLoc, entry.coords),
-            }))
-            .sort((a, b) => a.dist - b.dist)
-            .slice(0, 4);
-          const bounds = L.latLngBounds([
-            [nextLoc.lat, nextLoc.lng],
-            ...nearest.map(
-              (n) => [n.coords.lat, n.coords.lng] as [number, number],
-            ),
-          ]);
-          map.fitBounds(bounds, { padding: [55, 55], maxZoom: 17, animate: true });
-        } else {
-          map.flyTo([nextLoc.lat, nextLoc.lng], 16, { duration: 0.65 });
+      onSuccess,
+      (err) => {
+        if (err.code === 1 || !isMountedRef.current) {
+          onFinalFail(err);
+          return;
         }
-      },
-      () => {
-        setLocatingGps(false);
-        setGpsFeedback('Ubicación desactivada. Mostrando el centro de Cisneros');
-        const map = window.atenntoMap;
-        if (map && !isAutoInit) {
-          map.flyTo([CISNEROS_PARK_COORDS.lat, CISNEROS_PARK_COORDS.lng], 16, {
-            duration: 0.5,
-          });
-        }
+        // Fallback rural de baja potencia/red cuando el satélite tarda
+        navigator.geolocation.getCurrentPosition(onSuccess, onFinalFail, {
+          enableHighAccuracy: false,
+          timeout: 5_000,
+          maximumAge: 180_000,
+        });
       },
       {
         enableHighAccuracy: true,
-        timeout: 10_000,
-        maximumAge: 30_000,
+        timeout: 6_000,
+        maximumAge: 60_000,
       },
     );
   }, []);
 
-  // 1. Ciclo de vida seguro de window.atenntoMap (destrucción previa + init + invalidateSize a 250ms)
+  // 1. Ciclo de vida seguro de window.atenntoMap (destrucción previa + init + invalidateSize + límites regionales)
   useEffect(() => {
+    isMountedRef.current = true;
     const container = mapContainerRef.current;
     if (!container) return;
 
@@ -575,15 +628,25 @@ export function PublicCisnerosMapView({
     const map = L.map(container, {
       center: [CISNEROS_PARK_COORDS.lat, CISNEROS_PARK_COORDS.lng],
       zoom: 16,
+      minZoom: MAP_MIN_ZOOM,
+      maxZoom: MAP_MAX_ZOOM,
+      maxBounds: CISNEROS_NORDESTE_BOUNDS,
+      maxBoundsViscosity: 0.85,
       zoomControl: true,
       scrollWheelZoom: true,
     });
     window.atenntoMap = map;
 
     const initialTile = L.tileLayer(OSM_STREETS_URL, {
-      maxZoom: 19,
+      maxZoom: MAP_MAX_ZOOM,
+      keepBuffer: 1,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
       attribution: '© OpenStreetMap | ATENNTO Cisneros',
-    }).addTo(map);
+    })
+      .on('load', () => tileHandlersRef.current.onLoad())
+      .on('tileerror', () => tileHandlersRef.current.onError())
+      .addTo(map);
     tileLayerRef.current = initialTile;
     currentLayerModeRef.current = 'streets';
 
@@ -592,12 +655,16 @@ export function PublicCisnerosMapView({
     setMapReady(true);
 
     // CRÍTICO: forzar redibujo de cuadros tras montar en el DOM para evitar pantallas grises
-    const invalidateTimer = window.setTimeout(() => {
-      window.atenntoMap?.invalidateSize();
-    }, 250);
-    const settleTimer = window.setTimeout(() => {
-      window.atenntoMap?.invalidateSize({ pan: false });
-    }, 650);
+    const safeInvalidate = () => {
+      if (!isMountedRef.current || !container.isConnected) return;
+      try {
+        window.atenntoMap?.invalidateSize({ pan: false });
+      } catch {
+        // Ignorar si se desmontó
+      }
+    };
+    const invalidateTimer = window.setTimeout(safeInvalidate, 220);
+    const settleTimer = window.setTimeout(safeInvalidate, 600);
 
     // Control de redimensionamiento sin bucles infinitos
     let lastW = Math.round(container.clientWidth);
@@ -617,9 +684,7 @@ export function PublicCisnerosMapView({
             lastW = nextW;
             lastH = nextH;
             if (resizeDebounce !== null) window.clearTimeout(resizeDebounce);
-            resizeDebounce = window.setTimeout(() => {
-              window.atenntoMap?.invalidateSize({ pan: false });
-            }, 160);
+            resizeDebounce = window.setTimeout(safeInvalidate, 160);
           })
         : null;
     observer?.observe(container);
@@ -630,9 +695,14 @@ export function PublicCisnerosMapView({
     }, 350);
 
     return () => {
+      isMountedRef.current = false;
       window.clearTimeout(invalidateTimer);
       window.clearTimeout(settleTimer);
       window.clearTimeout(geoTimer);
+      if (openPopupTimerRef.current !== null) {
+        window.clearTimeout(openPopupTimerRef.current);
+        openPopupTimerRef.current = null;
+      }
       if (resizeDebounce !== null) window.clearTimeout(resizeDebounce);
       observer?.disconnect();
       markerByIdRef.current.clear();
@@ -647,11 +717,16 @@ export function PublicCisnerosMapView({
     };
   }, [requestUserLocation]);
 
-  // 2. Cambiar capa Calles / Satélite solo cuando cambia realmente el modo
+  // 2. Cambiar capa Calles / Satélite o reintentar tiles cuando cambia modo/retry
   useEffect(() => {
     const map = window.atenntoMap;
     if (!map || !mapReady) return;
-    if (currentLayerModeRef.current === mapLayer) return;
+    if (
+      currentLayerModeRef.current === mapLayer &&
+      tileResilience.tileRetryKey === 0
+    ) {
+      return;
+    }
 
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
@@ -661,19 +736,25 @@ export function PublicCisnerosMapView({
     const nextTile = L.tileLayer(
       mapLayer === 'satellite' ? ESRI_SATELLITE_URL : OSM_STREETS_URL,
       {
-        maxZoom: 19,
+        maxZoom: MAP_MAX_ZOOM,
+        keepBuffer: 1,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
         attribution:
           mapLayer === 'satellite'
             ? '© Esri World Imagery | ATENNTO Cisneros'
             : '© OpenStreetMap | ATENNTO Cisneros',
       },
-    ).addTo(map);
+    )
+      .on('load', () => tileHandlersRef.current.onLoad())
+      .on('tileerror', () => tileHandlersRef.current.onError())
+      .addTo(map);
     nextTile.bringToBack();
     tileLayerRef.current = nextTile;
     currentLayerModeRef.current = mapLayer;
-  }, [mapLayer, mapReady]);
+  }, [mapLayer, mapReady, tileResilience.tileRetryKey]);
 
-  // 3. Pintar pines de todos los comercios activos filtrados sin recrear el mapa
+  // 3. Pintar pines de comercios validados (hasta MAX_PUBLIC_MAP_PINS simultáneos) sin recrear el mapa
   useEffect(() => {
     const markersLayer = markersLayerRef.current;
     if (!markersLayer || !mapReady) return;
@@ -681,7 +762,7 @@ export function PublicCisnerosMapView({
     markersLayer.clearLayers();
     markerByIdRef.current.clear();
 
-    filteredBusinesses.forEach(({ biz, coords }) => {
+    visibleMapBusinesses.forEach(({ biz, coords }) => {
       const planMeta = PLAN_VISUAL_META[biz.plan] ?? PLAN_VISUAL_META.vecino;
       const distKm = userLocation
         ? estimateRoadDistanceKm(userLocation, coords)
@@ -720,7 +801,7 @@ export function PublicCisnerosMapView({
       marker.addTo(markersLayer);
       markerByIdRef.current.set(biz.id, marker);
     });
-  }, [filteredBusinesses, ratings, userLocation, mapReady]);
+  }, [visibleMapBusinesses, ratings, userLocation, mapReady]);
 
   // 4. Pin especial azul pulsante "Tú estás aquí" + círculo suave de precisión
   useEffect(() => {
@@ -765,8 +846,13 @@ export function PublicCisnerosMapView({
       if (!map) return;
       map.flyTo([coords.lat, coords.lng], 17, { duration: 0.5 });
       if (marker) {
-        window.setTimeout(() => {
-          marker.openPopup();
+        if (openPopupTimerRef.current !== null) {
+          window.clearTimeout(openPopupTimerRef.current);
+        }
+        openPopupTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current && window.atenntoMap) {
+            marker.openPopup();
+          }
         }, 420);
       }
     },
@@ -901,6 +987,12 @@ export function PublicCisnerosMapView({
       {/* Contenedor del mapa aislado con stacking context propio (z-[1]) para no solapar header ni drawer */}
       <div className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 sm:pt-4">
         <div className="relative isolate z-[1] w-full sm:rounded-2xl overflow-hidden border-y sm:border border-slate-200 bg-slate-200 shadow-sm">
+          <MapSignalFallbackNotice
+            isOffline={tileResilience.isOffline}
+            tilesDegraded={tileResilience.tilesDegraded}
+            zoneLabel="Cisneros"
+            onRetry={tileResilience.retryTiles}
+          />
           <div
             id="mapa-cisneros"
             ref={mapContainerRef}

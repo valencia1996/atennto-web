@@ -107,7 +107,7 @@ import {
   type DashboardTab,
 } from './components/MerchantDashboard';
 import { LocalVirtualView } from './components/LocalVirtualView';
-import { PublicCisnerosMapView } from './components/PublicCisnerosMapView';
+import { LazyPublicCisnerosMapView } from './components/LazyLeafletMaps';
 import { OrderTrackerView } from './components/OrderTrackerView';
 import { CocoAssistant } from './components/CocoAssistant';
 import {
@@ -148,10 +148,6 @@ import {
   ADMIN_PROFILE_ROLE_META,
   AUTHORIZED_ADMIN_EMAIL,
   SYSTEM_INITIALIZED_STORAGE_KEY,
-  constantTimeEqual,
-  createDelegatedAdminProfile,
-  deleteDelegatedAdminProfile,
-  findStaffProfileByIdentifier,
   formatLockoutRemaining,
   getAdminAuthMode,
   getAdminLockoutState,
@@ -159,8 +155,6 @@ import {
   normalizePhoneDigits,
   recordAdminFailedAttempt,
   resetAdminLockoutState,
-  sha256Hex,
-  updateDelegatedAdminProfile,
   validateMasterBackupJson,
   type AdminAuthState,
   type AdminProfileRecord,
@@ -198,19 +192,25 @@ import {
   apiBatchUpdateMerchants,
   apiBootstrapAdmin,
   apiBootstrapStatus,
+  apiChangeOwnPassword,
   apiConfirmOrderDelivery,
+  apiCreateAdminStaffProfile,
   apiCreateCourier,
   apiCreateMerchant,
+  apiCreateMerchantWalletTransaction,
   apiCreatePaymentIntent,
   apiCreateWalletTransaction,
+  apiDeleteAdminStaffProfile,
   apiDeleteMerchant,
   apiExportMerchants,
   apiFetchAdminAuditSettings,
   apiFetchAdminOwners,
+  apiFetchAdminStaffProfiles,
   apiFetchAdminWompiConfig,
   apiFetchAppointments,
   apiFetchCouriers,
   apiFetchDailyTags,
+  apiFetchMerchantWalletTransactions,
   apiFetchMerchants,
   apiFetchOrders,
   apiFetchSiteSettings,
@@ -219,11 +219,13 @@ import {
   apiImportMerchants,
   apiLoginUser,
   apiLogoutUser,
+  apiPostCourierLocation,
   apiRegisterUser,
   apiSaveAdminAuditSettings,
   apiSaveAdminWompiConfig,
   apiSaveDailyTags,
   apiSaveSiteSettings,
+  apiUpdateAdminStaffProfile,
   apiUpdateAppointment,
   apiUpdateCourier,
   apiUpdateMerchant,
@@ -236,6 +238,7 @@ import {
   maskSensitiveValue,
   maskSessionBankAccount,
 } from './utils/piiMask';
+import { matchBusinessByQueryParam } from './utils/businessShareQr';
 import {
   SiteSettingsContext,
   loadCachedSiteMediaSettings,
@@ -832,6 +835,14 @@ export default function App() {
             customerPhone: srv.customer_phone,
             customerAddress: srv.customer_address,
             deliveryZone: srv.zone,
+            lat:
+              typeof srv.delivery_lat === 'number' && Number.isFinite(srv.delivery_lat)
+                ? srv.delivery_lat
+                : undefined,
+            lng:
+              typeof srv.delivery_lng === 'number' && Number.isFinite(srv.delivery_lng)
+                ? srv.delivery_lng
+                : undefined,
             itemName: itemSummary,
             quantity: totalQty,
             unitAmount:
@@ -935,6 +946,8 @@ export default function App() {
           adminOwnersRes,
           wompiConfigRes,
           auditSettingsRes,
+          merchantWalletRes,
+          staffProfilesRes,
         ] = await Promise.all([
           apiFetchOrders(),
           apiFetchCouriers(),
@@ -943,6 +956,8 @@ export default function App() {
           apiFetchAdminOwners(),
           apiFetchAdminWompiConfig(),
           apiFetchAdminAuditSettings(),
+          apiFetchMerchantWalletTransactions(),
+          apiFetchAdminStaffProfiles<AdminProfileRecord>(),
         ]);
 
         if (wompiConfigRes.ok && wompiConfigRes.config) {
@@ -1058,7 +1073,38 @@ export default function App() {
         }
 
         if (appointmentsRes.ok) {
+          appointmentsRes.appointments.forEach((apt) =>
+            knownAppointmentIdsRef.current.add(apt.id),
+          );
+          appointmentsSeededRef.current = true;
           setAppointments(appointmentsRes.appointments);
+        }
+
+        if (merchantWalletRes.ok) {
+          const serverLedger: WalletTransaction[] =
+            merchantWalletRes.transactions.map((tx) => ({
+              id: tx.id,
+              businessId: tx.businessId,
+              type: tx.type,
+              concept: tx.concept,
+              amount: Number(tx.amount || 0),
+              status: tx.status,
+              createdAt: tx.createdAt,
+            }));
+          setWalletTransactions((prev) => {
+            const nonLedger = prev.filter(
+              (tx) =>
+                tx.type !== 'bank_payout' && tx.type !== 'membership_offset',
+            );
+            return [...serverLedger, ...nonLedger];
+          });
+        }
+
+        if (staffProfilesRes.ok) {
+          setAdminAuth((prev) => ({
+            ...prev,
+            perfilesAdmin: staffProfilesRes.profiles,
+          }));
         }
       }
     },
@@ -1584,7 +1630,33 @@ export default function App() {
 
   // Sin temporizadores automáticos de re-render global: la vista solo cambia por interacción del usuario.
 
-  // Enlace directo (?comercio=id) o retorno de pasarela (?transaccion=exitosa)
+  const syncComercioUrlParam = useCallback((businessId: string | null) => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const currentParam = url.searchParams.get('comercio');
+      if (businessId) {
+        if (currentParam === businessId) return;
+        url.searchParams.set('comercio', businessId);
+      } else {
+        if (!url.searchParams.has('comercio')) return;
+        url.searchParams.delete('comercio');
+      }
+      const nextSearch = url.searchParams.toString();
+      const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+      window.history.replaceState(window.history.state, document.title, nextUrl);
+    } catch {
+      // Ignore history errors
+    }
+  }, []);
+
+  const pendingSharedComercioRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('comercio')
+      : null,
+  );
+
+  // Enlace directo (?comercio=id-o-slug) o retorno de pasarela (?transaccion=exitosa)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('transaccion') === 'exitosa') {
@@ -1593,23 +1665,55 @@ export default function App() {
         text: 'Transacción verificada vía Wompi Bancolombia. Gracias por usar los pagos seguros de ATENNTO.',
       });
       try {
-        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        const url = new URL(window.location.href);
+        url.searchParams.delete('transaccion');
+        const nextSearch = url.searchParams.toString();
+        const cleanUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
         window.history.replaceState({}, document.title, cleanUrl);
       } catch {
         // Ignore history errors
       }
     }
-    const sharedId = params.get('comercio');
-    if (sharedId) {
-      const found = businesses.find((b) => b.id === sharedId);
-      if (found) {
-        setHighlightedBusinessId(found.id);
-        setActiveLocalId(found.id);
-        setCurrentView('local');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    const handlePopStateComercio = () => {
+      const nextParam = new URLSearchParams(window.location.search).get(
+        'comercio',
+      );
+      if (nextParam) {
+        const found = matchBusinessByQueryParam(
+          businessesRef.current,
+          nextParam,
+        );
+        if (found) {
+          pendingSharedComercioRef.current = null;
+          setHighlightedBusinessId(found.id);
+          setActiveLocalId(found.id);
+          setCurrentView('local');
+        } else {
+          pendingSharedComercioRef.current = nextParam;
+        }
+      } else if (currentViewRef.current === 'local') {
+        setCurrentView('directorio');
       }
-    }
+    };
+
+    window.addEventListener('popstate', handlePopStateComercio);
+    return () => window.removeEventListener('popstate', handlePopStateComercio);
   }, []);
+
+  // Resuelve ?comercio=<id-o-slug> incluso tras recarga (F5) y carga asíncrona de SQLite
+  useEffect(() => {
+    const sharedQuery = pendingSharedComercioRef.current;
+    if (!sharedQuery || businesses.length === 0) return;
+    const found = matchBusinessByQueryParam(businesses, sharedQuery);
+    if (!found) return;
+    pendingSharedComercioRef.current = null;
+    setHighlightedBusinessId(found.id);
+    setActiveLocalId(found.id);
+    setCurrentView('local');
+    syncComercioUrlParam(found.id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [businesses, syncComercioUrlParam]);
 
   const isSuperadmin =
     userSession.rol === 'superadmin' || userSession.role === 'superadmin';
@@ -1664,10 +1768,14 @@ export default function App() {
     [ownerBusinesses, selectedBusinessId],
   );
 
-  // Referencias estables para el motor de notificaciones push y sincronización entre pestañas
+  // Referencias estables para el motor de notificaciones push y sincronización entre pestañas/dispositivos
   const knownOrderIdsRef = useRef<Set<string>>(
     new Set(orders.map((o) => o.id)),
   );
+  const knownAppointmentIdsRef = useRef<Set<string>>(
+    new Set(appointments.map((a) => a.id)),
+  );
+  const appointmentsSeededRef = useRef(false);
   const businessesRef = useRef(businesses);
   businessesRef.current = businesses;
   const currentOwnerRef = useRef(currentOwner);
@@ -1961,6 +2069,68 @@ export default function App() {
     [enqueueLivePushAlert],
   );
 
+  const notifyMerchantOfNewAppointment = useCallback(
+    (incomingApt: AppointmentRecord) => {
+      // Notificar EXCLUSIVAMENTE al comerciante dueño (nunca a mandaderos Aquí Fue)
+      const owner = currentOwnerRef.current;
+      if (!owner || owner.role === 'superadmin') return;
+      const prefs = pushPrefsRef.current;
+      const ownedBizList = ownerBusinessesRef.current;
+      if (
+        !prefs.merchantEnabled ||
+        !ownedBizList.some((b) => b.id === incomingApt.businessId)
+      ) {
+        return;
+      }
+      if (
+        incomingApt.status === 'cancelada' ||
+        String(incomingApt.status) === 'no_show'
+      ) {
+        return;
+      }
+      const eventKey = `merchant:apt:${owner.id}:${incomingApt.id}`;
+      if (hasNotifiedEvent(eventKey)) return;
+      markEventNotified(eventKey);
+
+      const merchantQuiet = prefs.merchantQuietHours;
+      const merchantInQuiet = isWithinQuietHours(merchantQuiet);
+      if (merchantInQuiet && !merchantQuiet.muteSoundOnly) return;
+
+      const title = `Nueva cita agendada · ${incomingApt.code}`;
+      const body = `${incomingApt.serviceName} (${
+        incomingApt.modality === 'a_domicilio' ? 'A domicilio' : 'En local'
+      }) · ${incomingApt.date} ${incomingApt.startTime} · Cliente: ${incomingApt.clientName}`;
+      const result = sendWebNotification({
+        role: 'merchant',
+        title,
+        body,
+        tag: eventKey,
+        requireInteraction: !merchantInQuiet,
+        silent: merchantInQuiet,
+        onClick: () => {
+          setSelectedBusinessId(incomingApt.businessId);
+          setDashboardTab('agenda');
+          setCurrentView('panel');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+      });
+      if (prefs.soundEnabled && !merchantInQuiet) {
+        playNotificationChime('merchant');
+      }
+      enqueueLivePushAlert({
+        id: `${eventKey}-${Date.now()}`,
+        role: 'merchant',
+        title,
+        body,
+        businessId: incomingApt.businessId,
+        createdAt: Date.now(),
+        deliveredViaOs: result.delivered,
+        silencedByQuietHours: merchantInQuiet,
+      });
+    },
+    [enqueueLivePushAlert],
+  );
+
   // Sincronización en tiempo real entre pestañas (BroadcastChannel + localStorage storage event)
   useEffect(() => {
     const unsubscribeBroadcast = subscribeToOrderEvents((message) => {
@@ -1996,60 +2166,14 @@ export default function App() {
         deliverGlobalBroadcastLocally(incoming);
       } else if (message.type === 'NEW_APPOINTMENT' && message.appointment) {
         const incomingApt = message.appointment;
+        knownAppointmentIdsRef.current.add(incomingApt.id);
         setAppointments((prev) =>
           prev.some((a) => a.id === incomingApt.id)
             ? prev
             : [incomingApt, ...prev],
         );
         // Notificar EXCLUSIVAMENTE al comerciante dueño (nunca a mandaderos Aquí Fue)
-        const owner = currentOwnerRef.current;
-        const prefs = pushPrefsRef.current;
-        const ownedBizList = ownerBusinessesRef.current;
-        if (
-          owner &&
-          prefs.merchantEnabled &&
-          ownedBizList.some((b) => b.id === incomingApt.businessId)
-        ) {
-          const eventKey = `merchant:apt:${owner.id}:${incomingApt.id}`;
-          if (!hasNotifiedEvent(eventKey)) {
-            markEventNotified(eventKey);
-            const merchantQuiet = prefs.merchantQuietHours;
-            const merchantInQuiet = isWithinQuietHours(merchantQuiet);
-            if (!merchantInQuiet || merchantQuiet.muteSoundOnly) {
-              const title = `Nueva cita agendada · ${incomingApt.code}`;
-              const body = `${incomingApt.serviceName} (${
-                incomingApt.modality === 'a_domicilio' ? 'A domicilio' : 'En local'
-              }) · ${incomingApt.date} ${incomingApt.startTime} · Cliente: ${incomingApt.clientName}`;
-              const result = sendWebNotification({
-                role: 'merchant',
-                title,
-                body,
-                tag: eventKey,
-                requireInteraction: !merchantInQuiet,
-                silent: merchantInQuiet,
-                onClick: () => {
-                  setSelectedBusinessId(incomingApt.businessId);
-                  setDashboardTab('agenda');
-                  setCurrentView('panel');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                },
-              });
-              if (prefs.soundEnabled && !merchantInQuiet) {
-                playNotificationChime('merchant');
-              }
-              enqueueLivePushAlert({
-                id: `${eventKey}-${Date.now()}`,
-                role: 'merchant',
-                title,
-                body,
-                businessId: incomingApt.businessId,
-                createdAt: Date.now(),
-                deliveredViaOs: result.delivered,
-                silencedByQuietHours: merchantInQuiet,
-              });
-            }
-          }
-        }
+        notifyMerchantOfNewAppointment(incomingApt);
       }
     });
 
@@ -2109,7 +2233,16 @@ export default function App() {
         try {
           const parsed = JSON.parse(event.newValue) as AppointmentRecord[];
           if (Array.isArray(parsed)) {
+            const newlyArrived = parsed.filter(
+              (a) => !knownAppointmentIdsRef.current.has(a.id),
+            );
+            parsed.forEach((a) => knownAppointmentIdsRef.current.add(a.id));
             setAppointments(parsed);
+            if (appointmentsSeededRef.current && newlyArrived.length > 0) {
+              newlyArrived.forEach((apt) =>
+                notifyMerchantOfNewAppointment(apt),
+              );
+            }
           }
         } catch {
           // Ignore malformed storage payload
@@ -2129,7 +2262,77 @@ export default function App() {
       window.removeEventListener('storage', handleStorageSync);
       window.removeEventListener('focus', handleWindowFocus);
     };
-  }, [dispatchPushAlertsForOrders, deliverGlobalBroadcastLocally]);
+  }, [
+    dispatchPushAlertsForOrders,
+    deliverGlobalBroadcastLocally,
+    notifyMerchantOfNewAppointment,
+  ]);
+
+  // Polling periódico multi-dispositivo de citas para comerciantes en sesión (detecta reservas de otros clientes/navegadores)
+  useEffect(() => {
+    const merchantOwnerId =
+      currentOwner && currentOwner.role !== 'superadmin' && !isSuperadmin
+        ? currentOwner.id
+        : null;
+    if (!merchantOwnerId) return;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollMerchantAppointments = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      inFlight = true;
+      try {
+        const res = await apiFetchAppointments();
+        if (cancelled || !res.ok || !Array.isArray(res.appointments)) return;
+        const incoming = res.appointments;
+        if (!appointmentsSeededRef.current) {
+          incoming.forEach((apt) => knownAppointmentIdsRef.current.add(apt.id));
+          appointmentsSeededRef.current = true;
+          setAppointments(incoming);
+          return;
+        }
+
+        const unseen = incoming.filter(
+          (apt) => !knownAppointmentIdsRef.current.has(apt.id),
+        );
+        incoming.forEach((apt) => knownAppointmentIdsRef.current.add(apt.id));
+        setAppointments(incoming);
+
+        if (unseen.length > 0) {
+          unseen.forEach((apt) => notifyMerchantOfNewAppointment(apt));
+        }
+      } catch {
+        // Ignore transient network errors on weak mobile signal
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pollMerchantAppointments();
+    const intervalId = window.setInterval(() => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState === 'visible'
+      ) {
+        void pollMerchantAppointments();
+      }
+    }, 20_000);
+
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void pollMerchantAppointments();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+    };
+  }, [currentOwner, isSuperadmin, notifyMerchantOfNewAppointment]);
 
   useEffect(() => {
     setPushFeedback(null);
@@ -2487,9 +2690,12 @@ export default function App() {
         triggerSecurityRedirect(SPA_VIEW_TO_HASH[target]);
         return;
       }
+      if (target !== 'local') {
+        syncComercioUrlParam(null);
+      }
       setCurrentView(target);
     },
-    [effectiveRole, triggerSecurityRedirect],
+    [effectiveRole, triggerSecurityRedirect, syncComercioUrlParam],
   );
 
   // Guard de navegación por URL hash, ruta /admin y ruta privada /mandadero (?acceso=mandadero)
@@ -3005,6 +3211,7 @@ export default function App() {
     setActiveLocalId(businessId);
     setHighlightedBusinessId(businessId);
     setCurrentView('local');
+    syncComercioUrlParam(businessId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -3022,6 +3229,7 @@ export default function App() {
   };
 
   const handleBackToDirectory = () => {
+    syncComercioUrlParam(null);
     setCurrentView('directorio');
     window.setTimeout(() => {
       const target =
@@ -3036,6 +3244,7 @@ export default function App() {
   };
 
   const handleNavigateAnchor = (href: string) => {
+    syncComercioUrlParam(null);
     setCurrentView('directorio');
     const id = href.replace('#', '');
     window.setTimeout(() => {
@@ -3044,6 +3253,7 @@ export default function App() {
   };
 
   const handleOpenDashboard = (tab: DashboardTab = 'ficha') => {
+    syncComercioUrlParam(null);
     setDashboardTab(tab);
     setCurrentView('panel');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3337,6 +3547,12 @@ export default function App() {
     if (!isSuperadmin) {
       return { ok: false, error: 'Sesión administrativa no autorizada.' };
     }
+    if (!payload.currentPassword.trim()) {
+      return {
+        ok: false,
+        error: 'Ingresa tu contraseña actual para validar el cambio en el servidor.',
+      };
+    }
     if (payload.newPassword.length < ADMIN_MIN_PASSWORD_LENGTH) {
       return {
         ok: false,
@@ -3350,66 +3566,39 @@ export default function App() {
       };
     }
 
-    const persisted = adminAuth;
-    const masterEmail = (
-      persisted.masterAdmin?.email ||
-      persisted.emailGerenteAutorizado ||
-      AUTHORIZED_ADMIN_EMAIL
-    )
-      .trim()
-      .toLowerCase();
-    const activeEmail = (userSession.email || '').trim().toLowerCase();
-    const isMasterSession =
-      activeEmail === masterEmail ||
-      (Boolean(persisted.masterAdmin?.id) &&
-        userSession.id === persisted.masterAdmin?.id);
-
-    if (isMasterSession) {
+    const res = await apiChangeOwnPassword({
+      currentPassword: payload.currentPassword,
+      newPassword: payload.newPassword,
+    });
+    if (!res.ok) {
       return {
         ok: false,
         error:
-          'Por seguridad, el cambio de Contraseña Maestra del Super Administrador se gestiona exclusivamente en el servidor.',
+          res.error ||
+          'No se pudo actualizar la contraseña en el servidor SQLite.',
       };
     }
 
-    const [currentHash, nextHash] = await Promise.all([
-      sha256Hex(payload.currentPassword),
-      sha256Hex(payload.newPassword),
-    ]);
-
-    const activeProfile = persisted.perfilesAdmin.find(
-      (p) =>
-        p.id === userSession.id ||
-        (Boolean(p.email) && p.email === activeEmail),
-    );
-    if (!activeProfile) {
-      return {
-        ok: false,
-        error: 'No se encontró el perfil del equipo activo.',
-      };
-    }
-    if (!constantTimeEqual(currentHash, activeProfile.passwordHash)) {
-      return {
-        ok: false,
-        error: 'La contraseña actual ingresada es incorrecta.',
-      };
-    }
-    const updated = updateDelegatedAdminProfile(activeProfile.id, {
-      passwordHash: nextHash,
-    });
-    if (!updated.ok) return { ok: false, error: updated.error };
-    setAdminAuth(updated.state);
+    setAdminAuth((prev) => ({
+      ...prev,
+      passwordUpdatedAt: Date.now(),
+    }));
     const profileIdentifier =
-      activeProfile.email || activeProfile.telefono || activeProfile.nombre;
+      userSession.email ||
+      userSession.telefono ||
+      userSession.nombre ||
+      'Super Administrador';
     appendAuditLog(
       'credenciales',
-      'Actualización de contraseña de miembro del equipo',
+      'Actualización de contraseña administrativa (SQLite)',
       profileIdentifier,
-      `${activeProfile.nombre} actualizó su propia contraseña de acceso a la Torre de Control.`,
+      `${userSession.nombre || profileIdentifier} actualizó su propia contraseña con cifrado bcrypt en SQLite.`,
     );
     return {
       ok: true,
-      message: `Contraseña de ${profileIdentifier} actualizada correctamente.`,
+      message:
+        res.message ||
+        `Contraseña de ${profileIdentifier} actualizada correctamente en SQLite.`,
     };
   };
 
@@ -3458,73 +3647,122 @@ export default function App() {
         error: `La contraseña asignada debe tener mínimo ${ADMIN_MIN_PASSWORD_LENGTH} caracteres.`,
       };
     }
-    const passwordHash = await sha256Hex(payload.password);
-    const result = createDelegatedAdminProfile({
+    const res = await apiCreateAdminStaffProfile<AdminProfileRecord>({
       nombre: payload.nombre,
       email: payload.email,
       telefono: payload.telefono,
       cargo: payload.cargo,
-      permissions: payload.permissions,
-      passwordHash,
-      createdBy:
-        userSession.email ||
-        adminAuth.masterAdmin?.email ||
-        adminAuth.emailGerenteAutorizado ||
-        AUTHORIZED_ADMIN_EMAIL,
+      permissions: payload.permissions as unknown as
+        | Record<string, unknown>
+        | undefined,
+      password: payload.password,
     });
-    if (!result.ok) {
-      return { ok: false, error: result.error };
+    if (!res.ok || !res.profile) {
+      return {
+        ok: false,
+        error:
+          res.error ||
+          'No se pudo crear el perfil de equipo en el servidor SQLite.',
+      };
     }
-    setAdminAuth(result.state);
+    const createdProfile = res.profile;
+    setAdminAuth((prev) => ({
+      ...prev,
+      perfilesAdmin: [
+        createdProfile,
+        ...prev.perfilesAdmin.filter((p) => p.id !== createdProfile.id),
+      ],
+    }));
     const identifier =
-      result.profile.email || result.profile.telefono || result.profile.nombre;
+      createdProfile.email || createdProfile.telefono || createdProfile.nombre;
+    const roleLabel =
+      ADMIN_PROFILE_ROLE_META[createdProfile.cargo]?.label ||
+      createdProfile.cargo;
     appendAuditLog(
       'credenciales',
-      'Nuevo acceso de equipo ATENNTO creado',
-      `${result.profile.nombre} (${identifier})`,
-      `Rol asignado: ${ADMIN_PROFILE_ROLE_META[result.profile.cargo].label}. Credencial cifrada con SHA-256 y matriz RBAC guardada.`,
+      'Nuevo acceso de equipo ATENNTO creado (SQLite)',
+      `${createdProfile.nombre} (${identifier})`,
+      `Rol asignado: ${roleLabel}. Credencial cifrada con bcrypt en SQLite y matriz RBAC guardada.`,
     );
-    return { ok: true, profile: result.profile };
+    return { ok: true, profile: createdProfile };
   };
 
-  const handleUpdateAdminProfilePermissions = (
+  const handleUpdateAdminProfilePermissions = async (
     profileId: string,
     permissions: import('./utils/adminSecurity').AdminPermissionsMap,
-  ) => {
-    if (!canCurrentAdminManageProfiles()) return;
-    const result = updateDelegatedAdminProfile(profileId, { permissions });
-    if (!result.ok) return;
-    setAdminAuth(result.state);
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canCurrentAdminManageProfiles()) {
+      return {
+        ok: false,
+        error: 'No tienes permisos para modificar perfiles del equipo.',
+      };
+    }
+    const res = await apiUpdateAdminStaffProfile<AdminProfileRecord>(profileId, {
+      permissions: permissions as unknown as Record<string, unknown>,
+    });
+    if (!res.ok || !res.profile) {
+      const msg =
+        res.error || 'No se pudieron actualizar los permisos RBAC en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const updatedProfile = res.profile;
+    setAdminAuth((prev) => ({
+      ...prev,
+      perfilesAdmin: prev.perfilesAdmin.map((p) =>
+        p.id === profileId ? updatedProfile : p,
+      ),
+    }));
     const identifier =
-      result.profile.email || result.profile.telefono || result.profile.nombre;
+      updatedProfile.email || updatedProfile.telefono || updatedProfile.nombre;
     appendAuditLog(
       'credenciales',
-      'Permisos RBAC actualizados',
-      `${result.profile.nombre} (${identifier})`,
-      'El Super Administrador actualizó los permisos granulares por módulo (RBAC) de este colaborador.',
+      'Permisos RBAC actualizados (SQLite)',
+      `${updatedProfile.nombre} (${identifier})`,
+      'El Super Administrador actualizó los permisos granulares por módulo (RBAC) en SQLite.',
     );
+    return { ok: true };
   };
 
-  const handleToggleAdminProfileActive = (
+  const handleToggleAdminProfileActive = async (
     profileId: string,
     active: boolean,
-  ) => {
-    if (!canCurrentAdminManageProfiles()) return;
-    const result = updateDelegatedAdminProfile(profileId, { activo: active });
-    if (!result.ok) return;
-    setAdminAuth(result.state);
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canCurrentAdminManageProfiles()) {
+      return {
+        ok: false,
+        error: 'No tienes permisos para suspender o reactivar perfiles.',
+      };
+    }
+    const res = await apiUpdateAdminStaffProfile<AdminProfileRecord>(profileId, {
+      activo: active,
+    });
+    if (!res.ok || !res.profile) {
+      const msg =
+        res.error || 'No se pudo actualizar el estado del colaborador en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const updatedProfile = res.profile;
+    setAdminAuth((prev) => ({
+      ...prev,
+      perfilesAdmin: prev.perfilesAdmin.map((p) =>
+        p.id === profileId ? updatedProfile : p,
+      ),
+    }));
     const identifier =
-      result.profile.email || result.profile.telefono || result.profile.nombre;
+      updatedProfile.email || updatedProfile.telefono || updatedProfile.nombre;
     appendAuditLog(
       'credenciales',
       active
-        ? 'Acceso de equipo reactivado'
-        : 'Acceso de equipo suspendido',
-      `${result.profile.nombre} (${identifier})`,
+        ? 'Acceso de equipo reactivado (SQLite)'
+        : 'Acceso de equipo suspendido (SQLite)',
+      `${updatedProfile.nombre} (${identifier})`,
       active
-        ? 'Se habilitó nuevamente el acceso del colaborador a la Torre de Control.'
-        : 'Se suspendió preventivamente el acceso del colaborador a la Torre de Control.',
+        ? 'Se habilitó nuevamente el acceso del colaborador a la Torre de Control en SQLite.'
+        : 'Se suspendió preventivamente el acceso del colaborador a la Torre de Control en SQLite.',
     );
+    return { ok: true };
   };
 
   const handleResetAdminProfilePassword = async (
@@ -3543,36 +3781,68 @@ export default function App() {
         error: `La contraseña debe tener mínimo ${ADMIN_MIN_PASSWORD_LENGTH} caracteres.`,
       };
     }
-    const passwordHash = await sha256Hex(newPassword);
-    const result = updateDelegatedAdminProfile(profileId, { passwordHash });
-    if (!result.ok) {
-      return { ok: false, error: result.error };
+    const res = await apiUpdateAdminStaffProfile<AdminProfileRecord>(profileId, {
+      password: newPassword,
+    });
+    if (!res.ok || !res.profile) {
+      return {
+        ok: false,
+        error:
+          res.error ||
+          'No se pudo restablecer la contraseña del colaborador en SQLite.',
+      };
     }
-    setAdminAuth(result.state);
+    const updatedProfile = res.profile;
+    setAdminAuth((prev) => ({
+      ...prev,
+      perfilesAdmin: prev.perfilesAdmin.map((p) =>
+        p.id === profileId ? updatedProfile : p,
+      ),
+    }));
     const identifier =
-      result.profile.email || result.profile.telefono || result.profile.nombre;
+      updatedProfile.email || updatedProfile.telefono || updatedProfile.nombre;
     appendAuditLog(
       'credenciales',
-      'Restablecimiento de contraseña de miembro del equipo',
-      `${result.profile.nombre} (${identifier})`,
-      'El Super Administrador generó y cifró (SHA-256) una nueva contraseña para este perfil.',
+      'Restablecimiento de contraseña de miembro del equipo (SQLite)',
+      `${updatedProfile.nombre} (${identifier})`,
+      'El Super Administrador asignó una nueva contraseña cifrada con bcrypt en SQLite.',
     );
     return { ok: true };
   };
 
-  const handleDeleteAdminProfile = (profileId: string) => {
-    if (!canCurrentAdminManageProfiles()) return;
-    const result = deleteDelegatedAdminProfile(profileId);
-    if (!result.ok) return;
-    setAdminAuth(result.state);
-    const identifier =
-      result.removed.email || result.removed.telefono || result.removed.nombre;
-    appendAuditLog(
-      'credenciales',
-      'Acceso de equipo eliminado',
-      `${result.removed.nombre} (${identifier})`,
-      `Se revocó y eliminó permanentemente el acceso (${ADMIN_PROFILE_ROLE_META[result.removed.cargo].label}).`,
-    );
+  const handleDeleteAdminProfile = async (
+    profileId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canCurrentAdminManageProfiles()) {
+      return {
+        ok: false,
+        error: 'No tienes permisos para eliminar perfiles del equipo.',
+      };
+    }
+    const existing = adminAuth.perfilesAdmin.find((p) => p.id === profileId);
+    const res = await apiDeleteAdminStaffProfile(profileId);
+    if (!res.ok) {
+      const msg =
+        res.error || 'No se pudo eliminar el perfil del equipo en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    setAdminAuth((prev) => ({
+      ...prev,
+      perfilesAdmin: prev.perfilesAdmin.filter((p) => p.id !== profileId),
+    }));
+    if (existing) {
+      const identifier = existing.email || existing.telefono || existing.nombre;
+      const roleLabel =
+        ADMIN_PROFILE_ROLE_META[existing.cargo]?.label || existing.cargo;
+      appendAuditLog(
+        'credenciales',
+        'Acceso de equipo eliminado (SQLite)',
+        `${existing.nombre} (${identifier})`,
+        `Se revocó y eliminó permanentemente el acceso (${roleLabel}) en SQLite.`,
+      );
+    }
+    return { ok: true };
   };
 
   const handleUniversalLogin = async (payload: UniversalLoginPayload) => {
@@ -4197,9 +4467,12 @@ export default function App() {
     });
   };
 
-  const handleApproveBusinessFormal = (businessId: string, note?: string) => {
+  const handleApproveBusinessFormal = async (
+    businessId: string,
+    note?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
     const now = Date.now();
     const nextBiz: BusinessRecord = {
       ...targetBiz,
@@ -4216,7 +4489,7 @@ export default function App() {
           'Aprobado como Empresa Legalmente Constituida.',
       },
     };
-    void persistMerchantUpdate(nextBiz, () => {
+    const res = await persistMerchantUpdate(nextBiz, () => {
       appendAuditLog(
         'estado',
         'Aprobación KYB · Empresa Legalmente Constituida',
@@ -4224,14 +4497,15 @@ export default function App() {
         `Sello otorgado: 🛡️ Empresa Registrada (Azul/Oro). Tope de catálogo liberado.${note?.trim() ? ` Nota: ${note.trim()}` : ''}`,
       );
     });
+    return { ok: res.ok, error: res.error };
   };
 
-  const handleApproveBusinessTraditional = (
+  const handleApproveBusinessTraditional = async (
     businessId: string,
     note?: string,
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
     const now = Date.now();
     const nextBiz: BusinessRecord = {
       ...targetBiz,
@@ -4248,7 +4522,7 @@ export default function App() {
           'Aprobado como Comercio Tradicional Verificado.',
       },
     };
-    void persistMerchantUpdate(nextBiz, () => {
+    const res = await persistMerchantUpdate(nextBiz, () => {
       appendAuditLog(
         'estado',
         'Aprobación KYB · Comercio Tradicional Verificado',
@@ -4256,11 +4530,15 @@ export default function App() {
         `Sello otorgado: 🌿 Tradición de Cisneros (Verde). Tope de catálogo liberado.${note?.trim() ? ` Nota: ${note.trim()}` : ''}`,
       );
     });
+    return { ok: res.ok, error: res.error };
   };
 
-  const handleRejectBusinessKyb = (businessId: string, reason: string) => {
+  const handleRejectBusinessKyb = async (
+    businessId: string,
+    reason: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
     const now = Date.now();
     const nextBiz: BusinessRecord = {
       ...targetBiz,
@@ -4273,7 +4551,7 @@ export default function App() {
         reviewNote: reason,
       },
     };
-    void persistMerchantUpdate(nextBiz, () => {
+    const res = await persistMerchantUpdate(nextBiz, () => {
       appendAuditLog(
         'estado',
         'Rechazo de solicitud comercial (KYB)',
@@ -4281,50 +4559,61 @@ export default function App() {
         `Solicitud rechazada y retirada del directorio público. Motivo: ${reason}`,
       );
     });
+    return { ok: res.ok, error: res.error };
   };
 
-  const handleValidateAndPublishPendingBusiness = (businessId: string) => {
-    if (!isSuperadmin) return;
+  const handleValidateAndPublishPendingBusiness = async (
+    businessId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isSuperadmin) {
+      return { ok: false, error: 'Sesión administrativa requerida.' };
+    }
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
     if (targetBiz.kyb?.modality === 'formal') {
-      handleApproveBusinessFormal(
-        businessId,
-        'Validado y publicado desde Comercios por Aprobar (Torre de Control).',
-      );
-    } else {
-      handleApproveBusinessTraditional(
+      return handleApproveBusinessFormal(
         businessId,
         'Validado y publicado desde Comercios por Aprobar (Torre de Control).',
       );
     }
+    return handleApproveBusinessTraditional(
+      businessId,
+      'Validado y publicado desde Comercios por Aprobar (Torre de Control).',
+    );
   };
 
-  const handleDiscardPendingBusiness = (businessId: string) => {
-    if (!isSuperadmin) return;
+  const handleDiscardPendingBusiness = async (
+    businessId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isSuperadmin) {
+      return { ok: false, error: 'Sesión administrativa requerida.' };
+    }
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
-    void apiDeleteMerchant(businessId).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error ||
-            'No se pudo descartar (soft-delete) el comercio en el servidor SQLite.',
-        );
-        return;
-      }
-      setBusinesses((prev) => prev.filter((b) => b.id !== businessId));
-      appendAuditLog(
-        'estado',
-        'Comercio pendiente descartado (Antifraude)',
-        targetBiz.nombre,
-        `Registro web pendiente (WhatsApp ${targetBiz.telefono}) descartado (soft-delete) por Gerencia en Torre de Control sin publicarse en el directorio.`,
-      );
-    });
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
+    const res = await apiDeleteMerchant(businessId);
+    if (!res.ok) {
+      const msg =
+        res.error ||
+        'No se pudo descartar (soft-delete) el comercio en el servidor SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    setBusinesses((prev) => prev.filter((b) => b.id !== businessId));
+    appendAuditLog(
+      'estado',
+      'Comercio pendiente descartado (Antifraude)',
+      targetBiz.nombre,
+      `Registro web pendiente (WhatsApp ${targetBiz.telefono}) descartado (soft-delete) por Gerencia en Torre de Control sin publicarse en el directorio.`,
+    );
+    return { ok: true };
   };
 
-  const handleSuspendBusinessKyb = (businessId: string, reason?: string) => {
+  const handleSuspendBusinessKyb = async (
+    businessId: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetBiz = businesses.find((b) => b.id === businessId);
-    if (!targetBiz) return;
+    if (!targetBiz) return { ok: false, error: 'Comercio no encontrado.' };
     const now = Date.now();
     const nextBiz: BusinessRecord = {
       ...targetBiz,
@@ -4338,7 +4627,7 @@ export default function App() {
           'Comercio suspendido preventivamente por auditoría o incumplimiento.',
       },
     };
-    void persistMerchantUpdate(nextBiz, () => {
+    const res = await persistMerchantUpdate(nextBiz, () => {
       appendAuditLog(
         'estado',
         'Suspensión preventiva de comercio (KYB)',
@@ -4346,6 +4635,7 @@ export default function App() {
         `Comercio suspendido.${reason?.trim() ? ` Motivo: ${reason.trim()}` : ''}`,
       );
     });
+    return { ok: res.ok, error: res.error };
   };
 
   const persistDailyTagsToServer = useCallback(
@@ -4676,6 +4966,7 @@ export default function App() {
   };
 
   const handleCreateAppointment = (appointment: AppointmentRecord) => {
+    knownAppointmentIdsRef.current.add(appointment.id);
     setAppointments((prev) =>
       prev.some((a) => a.id === appointment.id) ? prev : [appointment, ...prev],
     );
@@ -5064,13 +5355,18 @@ export default function App() {
         .map((p) => `${p.bolsilloIcono} ${p.bolsilloNombre}`)
         .join(', ');
 
+      const isWompiPendingVerification =
+        payload.paymentMethod === 'pasarela_wompi' && !payload.paidOnline;
+
       const newTx: WalletTransaction = {
         id: `tx-${nowTs}-${groupIndex}`,
         businessId,
         type: 'escrow_hold',
         concept: payload.paidOnline
           ? `Despacho ${code} (${pocketNamesLabel}) · Pagado en línea Wompi (${payload.wompiTransactionId ?? 'OK'})`
-          : `Despacho ${code} (${pocketNamesLabel}) · Pago contra entrega`,
+          : isWompiPendingVerification
+            ? `Despacho ${code} (${pocketNamesLabel}) · En verificación Wompi (${payload.wompiReference || payload.serverOrderReference || 'pendiente webhook'})`
+            : `Despacho ${code} (${pocketNamesLabel}) · Pago contra entrega`,
         amount: productsSubtotal,
         status: payload.paidOnline ? 'Disponible' : 'En Custodia',
         createdAt: 'Ahora mismo',
@@ -5083,6 +5379,9 @@ export default function App() {
     });
 
     if (createdOrders.length === 0) return;
+
+    const isWompiPendingVerification =
+      payload.paymentMethod === 'pasarela_wompi' && !payload.paidOnline;
 
     createdOrders.forEach((o) => knownOrderIdsRef.current.add(o.id));
     setOrders((prev) => [...createdOrders, ...prev]);
@@ -5111,15 +5410,19 @@ export default function App() {
       'escrow',
       payload.paidOnline
         ? 'Despacho Pagado en Línea (Wompi)'
-        : 'Despacho Inteligente Enrutado',
+        : isWompiPendingVerification
+          ? 'Despacho Wompi (En verificación webhook)'
+          : 'Despacho Inteligente Enrutado',
       `${createdOrders.map((o) => o.code).join(', ')} (${createdOrders.length} local${createdOrders.length === 1 ? '' : 'es'})`,
-      `${payload.paidOnline ? `Pagado en línea vía Wompi (${payload.wompiTransactionId ?? 'OK'}) · ` : 'Volumen en puerta: '}${formatCop(totalBatchDoor)} · Tarifa conexión ATENNTO: ${formatCop(totalBatchConn)} · Cliente: ${payload.buyer.nombre}.`,
+      `${payload.paidOnline ? `Pagado en línea vía Wompi (${payload.wompiTransactionId ?? 'OK'}) · ` : isWompiPendingVerification ? `En verificación Wompi (${payload.wompiReference || payload.serverOrderReference || 'webhook'}) · ` : 'Volumen en puerta: '}${formatCop(totalBatchDoor)} · Tarifa conexión ATENNTO: ${formatCop(totalBatchConn)} · Cliente: ${payload.buyer.nombre}.`,
     );
 
     const currentAuditCfg = auditSettingsRef.current;
     const shouldCheckCheckoutAlert =
       currentAuditCfg.autoLogEvents.transaccionesSospechosas &&
-      (payload.paidOnline || currentAuditCfg.flagHighValueCashOrders) &&
+      (payload.paidOnline ||
+        isWompiPendingVerification ||
+        currentAuditCfg.flagHighValueCashOrders) &&
       totalBatchDoor >= currentAuditCfg.suspiciousThresholdCop;
 
     if (shouldCheckCheckoutAlert) {
@@ -5127,7 +5430,7 @@ export default function App() {
         'escrow',
         '⚠️ Alerta: Transacción sospechosa sobre umbral',
         `${createdOrders.map((o) => o.code).join(', ')} · ${payload.buyer.nombre}`,
-        `Monto total ${formatCop(totalBatchDoor)} superó el umbral configurado de ${formatCop(currentAuditCfg.suspiciousThresholdCop)} (${payload.paidOnline ? 'Wompi en línea' : 'Pago contra entrega'}).`,
+        `Monto total ${formatCop(totalBatchDoor)} superó el umbral configurado de ${formatCop(currentAuditCfg.suspiciousThresholdCop)} (${payload.paidOnline ? 'Wompi en línea' : isWompiPendingVerification ? 'En verificación Wompi' : 'Pago contra entrega'}).`,
         { force: true },
       );
     }
@@ -5136,6 +5439,11 @@ export default function App() {
       setWompiFeedbackBanner({
         tone: 'success',
         text: `Pago aprobado vía Wompi (${payload.wompiTransactionId}). Orden ${createdOrders[0].code} marcada como pagada en línea y lista para despacho.`,
+      });
+    } else if (isWompiPendingVerification) {
+      setWompiFeedbackBanner({
+        tone: 'success',
+        text: `Orden ${createdOrders[0].code} registrada en SQLite (${payload.wompiReference || payload.serverOrderReference || createdOrders[0].code}). Pago en verificación Wompi por webhook del servidor.`,
       });
     }
 
@@ -5149,6 +5457,11 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (hasValidUserSession(userSession)) {
       void syncServerOperationalState({ authenticated: true });
+      if (isWompiPendingVerification) {
+        window.setTimeout(() => {
+          void syncServerOperationalState({ authenticated: true });
+        }, 2500);
+      }
     }
   };
 
@@ -5902,39 +6215,69 @@ export default function App() {
     });
   };
 
-  const handleRequestBankTransfer = (businessId: string, amount: number) => {
-    const biz = businesses.find((b) => b.id === businessId);
-    const bankLabel = biz?.receiverAccount
-      ? `${biz.receiverAccount.bank} (${maskSensitiveValue(biz.receiverAccount.accountNumber)})`
-      : 'Cuenta registrada';
-
-    const payoutTx: WalletTransaction = {
-      id: `tx-pay-${Date.now()}`,
-      businessId,
-      type: 'bank_payout',
-      concept: `Transferencia bancaria a ${bankLabel}`,
-      amount,
-      status: 'Procesada',
-      createdAt: 'Ahora mismo',
-    };
-    setWalletTransactions((prev) => [payoutTx, ...prev]);
-  };
-
-  const handleCrossMembershipFromBalance = (
+  const handleRequestBankTransfer = async (
     businessId: string,
     amount: number,
-    planLabel: string,
-  ) => {
-    const offsetTx: WalletTransaction = {
-      id: `tx-cross-${Date.now()}`,
-      businessId,
-      type: 'membership_offset',
-      concept: `Cruce automático membresía Plan ${planLabel} (${formatCop(amount)})`,
-      amount,
-      status: 'Procesada',
-      createdAt: 'Ahora mismo',
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await apiCreateMerchantWalletTransaction(businessId, {
+      type: 'bank_payout',
+      amountCop: amount,
+    });
+    if (!res.ok || !res.transaction) {
+      return {
+        ok: false,
+        error:
+          res.error ||
+          'No se pudo registrar la transferencia bancaria en SQLite.',
+      };
+    }
+    const createdTx: WalletTransaction = {
+      id: res.transaction.id,
+      businessId: res.transaction.businessId,
+      type: res.transaction.type,
+      concept: res.transaction.concept,
+      amount: Number(res.transaction.amount || 0),
+      status: res.transaction.status,
+      createdAt: res.transaction.createdAt,
     };
-    setWalletTransactions((prev) => [offsetTx, ...prev]);
+    setWalletTransactions((prev) => [
+      createdTx,
+      ...prev.filter((tx) => tx.id !== createdTx.id),
+    ]);
+    return { ok: true };
+  };
+
+  const handleCrossMembershipFromBalance = async (
+    businessId: string,
+    amount: number,
+    _planLabel: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await apiCreateMerchantWalletTransaction(businessId, {
+      type: 'membership_offset',
+      amountCop: amount,
+    });
+    if (!res.ok || !res.transaction) {
+      return {
+        ok: false,
+        error:
+          res.error ||
+          'No se pudo registrar el cruce de membresía en SQLite.',
+      };
+    }
+    const createdTx: WalletTransaction = {
+      id: res.transaction.id,
+      businessId: res.transaction.businessId,
+      type: res.transaction.type,
+      concept: res.transaction.concept,
+      amount: Number(res.transaction.amount || 0),
+      status: res.transaction.status,
+      createdAt: res.transaction.createdAt,
+    };
+    setWalletTransactions((prev) => [
+      createdTx,
+      ...prev.filter((tx) => tx.id !== createdTx.id),
+    ]);
+    return { ok: true };
   };
 
   const handleInspectOrderTracker = (orderId: string) => {
@@ -6094,9 +6437,17 @@ export default function App() {
   const handleUpdateCourierGps = useCallback(
     (
       courierId: string,
-      coords: { lat: number; lng: number; accuracy?: number },
+      coords: {
+        lat: number;
+        lng: number;
+        accuracy?: number;
+        orderCode?: string;
+        stage?: string;
+      },
     ) => {
       const now = Date.now();
+      let shouldPersistToServer = false;
+
       setCouriers((prev) => {
         const idx = prev.findIndex((c) => c.id === courierId);
         if (idx === -1) return prev;
@@ -6116,16 +6467,19 @@ export default function App() {
         const hasHistory =
           Array.isArray(current.gpsHistory) && current.gpsHistory.length > 0;
 
-        // Evitar re-renders globales si el GPS no cambió significativamente
-        // salvo que aún no haya historial o haya pasado más de 2 minutos.
+        // Evitar re-renders y tráfico redundante si el GPS no cambió significativamente
+        // salvo que aún no haya historial o haya pasado más de 60 segundos.
         if (
           movedLat < 0.00005 &&
           movedLng < 0.00005 &&
           hasHistory &&
-          elapsedSinceLast < 120_000
+          elapsedSinceLast < 60_000
         ) {
           return prev;
         }
+        shouldPersistToServer = Boolean(
+          current.inService && isCourierOperational(current),
+        );
         const next = [...prev];
         next[idx] = {
           ...current,
@@ -6138,11 +6492,31 @@ export default function App() {
             lng: coords.lng,
             gpsUpdatedAt: now,
             accuracy: coords.accuracy,
+            orderCode: coords.orderCode,
+            stage: coords.stage,
             source: 'gps',
           }),
         };
         return next;
       });
+
+      const activeSessionCourier = currentCourierRef.current;
+      if (
+        activeSessionCourier &&
+        activeSessionCourier.id === courierId &&
+        activeSessionCourier.inService &&
+        isCourierOperational(activeSessionCourier) &&
+        (shouldPersistToServer || typeof activeSessionCourier.gpsUpdatedAt !== 'number')
+      ) {
+        void apiPostCourierLocation({
+          lat: coords.lat,
+          lng: coords.lng,
+          accuracy: coords.accuracy,
+          orderCode: coords.orderCode,
+          stage: coords.stage,
+          source: 'gps',
+        });
+      }
     },
     [],
   );
@@ -6437,38 +6811,41 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleRequestCourierPayout = (courierId: string, amount: number) => {
+  const handleRequestCourierPayout = async (
+    courierId: string,
+    amount: number,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const courier = couriers.find((c) => c.id === courierId);
     const label = courier?.payoutAccount
       ? `${courier.payoutAccount.bank} (${maskSensitiveValue(courier.payoutAccount.accountNumber)})`
       : 'Billetera registrada';
 
-    void apiCreateWalletTransaction({
+    const res = await apiCreateWalletTransaction({
       courierId,
       type: 'retiro',
       amountCop: -Math.abs(Math.round(amount)),
-    }).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error ||
-            'No fue posible registrar el retiro de billetera en SQLite.',
-        );
-        return;
-      }
-      setCourierTransactions((prev) => [
-        {
-          id: `ctx-pay-${Date.now()}`,
-          courierId,
-          type: 'courier_payout',
-          concept: `Cobro de fletes enviado a ${label}`,
-          amount,
-          status: 'Cobrado',
-          createdAt: 'Ahora mismo',
-        },
-        ...prev,
-      ]);
-      void syncServerOperationalState({ authenticated: true });
     });
+    if (!res.ok) {
+      const msg =
+        res.error ||
+        'No fue posible registrar el retiro de billetera en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    setCourierTransactions((prev) => [
+      {
+        id: `ctx-pay-${Date.now()}`,
+        courierId,
+        type: 'courier_payout',
+        concept: `Cobro de fletes enviado a ${label}`,
+        amount,
+        status: 'Cobrado',
+        createdAt: 'Ahora mismo',
+      },
+      ...prev,
+    ]);
+    void syncServerOperationalState({ authenticated: true });
+    return { ok: true };
   };
 
   const handleSetBusinessPublicStatus = async (
@@ -6521,9 +6898,12 @@ export default function App() {
     );
   };
 
-  const handleApproveCourier = (courierId: string, note?: string) => {
+  const handleApproveCourier = async (
+    courierId: string,
+    note?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
     const now = Date.now();
     const patch: Partial<CourierRecord> = {
       status: 'activo',
@@ -6532,30 +6912,32 @@ export default function App() {
       securityReviewNote: note?.trim() || target.securityReviewNote,
       reviewedAt: now,
     };
-    void apiUpdateCourier(courierId, patch).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error || 'No se pudo aprobar el mandadero en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, ...patch };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
-      const tierLabel = COURIER_TRUST_LEVELS[target.trustLevel ?? 'novato'].label;
-      appendAuditLog(
-        'mandadero',
-        'Aprobación y activación de mandadero (Seguridad)',
-        target.nombre,
-        `Estado cambiado a ACTIVO (${tierLabel}). C.C. ${target.cedula || 'N/A'}.${note?.trim() ? ` Nota: ${note.trim()}` : ''}`,
-      );
-    });
+    const res = await apiUpdateCourier(courierId, patch);
+    if (!res.ok) {
+      const msg = res.error || 'No se pudo aprobar el mandadero en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, ...patch };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    const tierLabel = COURIER_TRUST_LEVELS[target.trustLevel ?? 'novato'].label;
+    appendAuditLog(
+      'mandadero',
+      'Aprobación y activación de mandadero (Seguridad)',
+      target.nombre,
+      `Estado cambiado a ACTIVO (${tierLabel}). C.C. ${target.cedula || 'N/A'}.${note?.trim() ? ` Nota: ${note.trim()}` : ''}`,
+    );
+    return { ok: true };
   };
 
-  const handleRejectCourier = (courierId: string, note?: string) => {
+  const handleRejectCourier = async (
+    courierId: string,
+    note?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
     const now = Date.now();
     const patch: Partial<CourierRecord> = {
       status: 'rechazado',
@@ -6566,29 +6948,31 @@ export default function App() {
         note?.trim() ||
         'Postulación rechazada tras revisión documental y antecedentes.',
     };
-    void apiUpdateCourier(courierId, patch).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error || 'No se pudo rechazar el mandadero en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, ...patch };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
-      appendAuditLog(
-        'mandadero',
-        'Rechazo de aspirante a mandadero (Seguridad)',
-        target.nombre,
-        `Aspirante rechazado. C.C. ${target.cedula || 'N/A'}.${note?.trim() ? ` Motivo: ${note.trim()}` : ''}`,
-      );
-    });
+    const res = await apiUpdateCourier(courierId, patch);
+    if (!res.ok) {
+      const msg = res.error || 'No se pudo rechazar el mandadero en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, ...patch };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      'Rechazo de aspirante a mandadero (Seguridad)',
+      target.nombre,
+      `Aspirante rechazado. C.C. ${target.cedula || 'N/A'}.${note?.trim() ? ` Motivo: ${note.trim()}` : ''}`,
+    );
+    return { ok: true };
   };
 
-  const handleSuspendCourier = (courierId: string, note?: string) => {
+  const handleSuspendCourier = async (
+    courierId: string,
+    note?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
     const now = Date.now();
     const patch: Partial<CourierRecord> = {
       status: 'suspendido',
@@ -6598,55 +6982,56 @@ export default function App() {
         note?.trim() ||
         'Cuenta suspendida preventivamente por el equipo de seguridad.',
     };
-    void apiUpdateCourier(courierId, patch).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error || 'No se pudo suspender el mandadero en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, ...patch };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
-      appendAuditLog(
-        'mandadero',
-        'Suspensión preventiva de mandadero (Seguridad)',
-        target.nombre,
-        `Mandadero suspendido y retirado de servicio.${note?.trim() ? ` Motivo: ${note.trim()}` : ''}`,
-      );
-    });
+    const res = await apiUpdateCourier(courierId, patch);
+    if (!res.ok) {
+      const msg = res.error || 'No se pudo suspender el mandadero en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, ...patch };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      'Suspensión preventiva de mandadero (Seguridad)',
+      target.nombre,
+      `Mandadero suspendido y retirado de servicio.${note?.trim() ? ` Motivo: ${note.trim()}` : ''}`,
+    );
+    return { ok: true };
   };
 
-  const handleSetCourierTrustLevel = (
+  const handleSetCourierTrustLevel = async (
     courierId: string,
     trustLevel: CourierTrustLevel,
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
-    void apiUpdateCourier(courierId, { trustLevel }).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error || 'No se pudo actualizar el nivel de confianza en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, trustLevel };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
-      appendAuditLog(
-        'mandadero',
-        'Actualización de nivel de confianza',
-        target.nombre,
-        `Escalonamiento actualizado a ${COURIER_TRUST_LEVELS[trustLevel].label} (${COURIER_TRUST_LEVELS[trustLevel].summaryRule}).`,
-      );
-    });
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
+    const res = await apiUpdateCourier(courierId, { trustLevel });
+    if (!res.ok) {
+      const msg =
+        res.error || 'No se pudo actualizar el nivel de confianza en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, trustLevel };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      'Actualización de nivel de confianza',
+      target.nombre,
+      `Escalonamiento actualizado a ${COURIER_TRUST_LEVELS[trustLevel].label} (${COURIER_TRUST_LEVELS[trustLevel].summaryRule}).`,
+    );
+    return { ok: true };
   };
 
-  const handleBulkApproveCouriers = (courierIds: string[]) => {
+  const handleBulkApproveCouriers = async (
+    courierIds: string[],
+  ): Promise<{ ok: boolean; error?: string }> => {
     const now = Date.now();
-    void Promise.all(
+    const results = await Promise.all(
       courierIds.map((id) => {
         const target = couriers.find((c) => c.id === id);
         return apiUpdateCourier(id, {
@@ -6656,116 +7041,134 @@ export default function App() {
           reviewedAt: now,
         });
       }),
-    ).then((results) => {
-      const updatedMap = new Map<string, CourierRecord>();
-      results.forEach((r) => {
-        if (r.ok && r.courier) {
-          updatedMap.set(r.courier.id, { ...r.courier, password: '' });
-        }
-      });
-      if (updatedMap.size > 0) {
-        setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
-        appendAuditLog(
-          'mandadero',
-          'Aprobación de mandaderos en lote',
-          `${updatedMap.size} mandadero(s)`,
-          'Aprobados y activados en Nivel Novato en la red logística (SQLite).',
-        );
+    );
+    const updatedMap = new Map<string, CourierRecord>();
+    let firstError: string | undefined;
+    results.forEach((r) => {
+      if (r.ok && r.courier) {
+        updatedMap.set(r.courier.id, { ...r.courier, password: '' });
+      } else if (!r.ok && !firstError) {
+        firstError = r.error;
       }
     });
-  };
-
-  const handleVerifyCourierDocsAndBank = (courierId: string) => {
-    const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
-    void apiUpdateCourier(courierId, {
-      docsVerified: true,
-      bankVerified: true,
-    }).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error ||
-            'No se pudo validar documentación y cuenta bancaria en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, docsVerified: true, bankVerified: true };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    if (updatedMap.size > 0) {
+      setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
       appendAuditLog(
         'mandadero',
-        'Validación de documentos y cuenta bancaria',
-        target.nombre,
-        'Documentos de identidad y cuenta de dispersión verificados.',
+        'Aprobación de mandaderos en lote',
+        `${updatedMap.size} mandadero(s)`,
+        'Aprobados y activados en Nivel Novato en la red logística (SQLite).',
       );
-    });
+    }
+    if (firstError) {
+      setSecurityNotice(firstError);
+      return { ok: false, error: firstError };
+    }
+    return { ok: updatedMap.size > 0 };
   };
 
-  const handleBulkVerifyCourierDocsAndBank = (courierIds: string[]) => {
-    void Promise.all(
+  const handleVerifyCourierDocsAndBank = async (
+    courierId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const target = couriers.find((c) => c.id === courierId);
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
+    const res = await apiUpdateCourier(courierId, {
+      docsVerified: true,
+      bankVerified: true,
+    });
+    if (!res.ok) {
+      const msg =
+        res.error ||
+        'No se pudo validar documentación y cuenta bancaria en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, docsVerified: true, bankVerified: true };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      'Validación de documentos y cuenta bancaria',
+      target.nombre,
+      'Documentos de identidad y cuenta de dispersión verificados.',
+    );
+    return { ok: true };
+  };
+
+  const handleBulkVerifyCourierDocsAndBank = async (
+    courierIds: string[],
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const results = await Promise.all(
       courierIds.map((id) =>
         apiUpdateCourier(id, { docsVerified: true, bankVerified: true }),
       ),
-    ).then((results) => {
-      const updatedMap = new Map<string, CourierRecord>();
-      results.forEach((r) => {
-        if (r.ok && r.courier) {
-          updatedMap.set(r.courier.id, { ...r.courier, password: '' });
-        }
-      });
-      if (updatedMap.size > 0) {
-        setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
-        appendAuditLog(
-          'mandadero',
-          'Verificación documental en lote',
-          `${updatedMap.size} mandadero(s)`,
-          'Documentos y cuentas bancarias verificadas en lote (SQLite).',
-        );
+    );
+    const updatedMap = new Map<string, CourierRecord>();
+    let firstError: string | undefined;
+    results.forEach((r) => {
+      if (r.ok && r.courier) {
+        updatedMap.set(r.courier.id, { ...r.courier, password: '' });
+      } else if (!r.ok && !firstError) {
+        firstError = r.error;
       }
     });
+    if (updatedMap.size > 0) {
+      setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
+      appendAuditLog(
+        'mandadero',
+        'Verificación documental en lote',
+        `${updatedMap.size} mandadero(s)`,
+        'Documentos y cuentas bancarias verificadas en lote (SQLite).',
+      );
+    }
+    if (firstError) {
+      setSecurityNotice(firstError);
+      return { ok: false, error: firstError };
+    }
+    return { ok: updatedMap.size > 0 };
   };
 
-  const handleToggleCourierNetworkStatus = (
+  const handleToggleCourierNetworkStatus = async (
     courierId: string,
     active: boolean,
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
     const patch: Partial<CourierRecord> = {
       status: active ? 'activo' : 'suspendido',
       inService: active ? target.inService : false,
       reviewedAt: Date.now(),
     };
-    void apiUpdateCourier(courierId, patch).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error ||
-            'No se pudo cambiar el estado operativo del mandadero en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, ...patch };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
-      appendAuditLog(
-        'mandadero',
-        active ? 'Reactivación de mandadero' : 'Suspensión de mandadero',
-        target.nombre,
-        active
-          ? 'Mandadero reactivado para operar en la red.'
-          : 'Mandadero suspendido de la red operativa por moderación.',
-      );
-    });
+    const res = await apiUpdateCourier(courierId, patch);
+    if (!res.ok) {
+      const msg =
+        res.error ||
+        'No se pudo cambiar el estado operativo del mandadero en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, ...patch };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      active ? 'Reactivación de mandadero' : 'Suspensión de mandadero',
+      target.nombre,
+      active
+        ? 'Mandadero reactivado para operar en la red.'
+        : 'Mandadero suspendido de la red operativa por moderación.',
+    );
+    return { ok: true };
   };
 
-  const handleBulkToggleCourierNetworkStatus = (
+  const handleBulkToggleCourierNetworkStatus = async (
     courierIds: string[],
     active: boolean,
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const now = Date.now();
-    void Promise.all(
+    const results = await Promise.all(
       courierIds.map((id) => {
         const target = couriers.find((c) => c.id === id);
         return apiUpdateCourier(id, {
@@ -6774,49 +7177,56 @@ export default function App() {
           reviewedAt: now,
         });
       }),
-    ).then((results) => {
-      const updatedMap = new Map<string, CourierRecord>();
-      results.forEach((r) => {
-        if (r.ok && r.courier) {
-          updatedMap.set(r.courier.id, { ...r.courier, password: '' });
-        }
-      });
-      if (updatedMap.size > 0) {
-        setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
-        appendAuditLog(
-          'mandadero',
-          active ? 'Reactivación en lote' : 'Suspensión en lote',
-          `${updatedMap.size} mandadero(s)`,
-          `${updatedMap.size} mandadero(s) ${active ? 'reactivados' : 'suspendidos'} en la red (SQLite).`,
-        );
+    );
+    const updatedMap = new Map<string, CourierRecord>();
+    let firstError: string | undefined;
+    results.forEach((r) => {
+      if (r.ok && r.courier) {
+        updatedMap.set(r.courier.id, { ...r.courier, password: '' });
+      } else if (!r.ok && !firstError) {
+        firstError = r.error;
       }
     });
-  };
-
-  const handleUpdateCourierTransport = (
-    courierId: string,
-    transportMode: TransportModeId,
-  ) => {
-    const target = couriers.find((c) => c.id === courierId);
-    if (!target) return;
-    void apiUpdateCourier(courierId, { transportMode }).then((res) => {
-      if (!res.ok) {
-        setSecurityNotice(
-          res.error || 'No se pudo actualizar el vehículo del mandadero en SQLite.',
-        );
-        return;
-      }
-      const saved = res.courier
-        ? { ...res.courier, password: '' }
-        : { ...target, transportMode };
-      setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    if (updatedMap.size > 0) {
+      setCouriers((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
       appendAuditLog(
         'mandadero',
-        'Validación de medio de transporte',
-        target.nombre,
-        `Medio de transporte autorizado actualizado a "${transportMode}".`,
+        active ? 'Reactivación en lote' : 'Suspensión en lote',
+        `${updatedMap.size} mandadero(s)`,
+        `${updatedMap.size} mandadero(s) ${active ? 'reactivados' : 'suspendidos'} en la red (SQLite).`,
       );
-    });
+    }
+    if (firstError) {
+      setSecurityNotice(firstError);
+      return { ok: false, error: firstError };
+    }
+    return { ok: updatedMap.size > 0 };
+  };
+
+  const handleUpdateCourierTransport = async (
+    courierId: string,
+    transportMode: TransportModeId,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const target = couriers.find((c) => c.id === courierId);
+    if (!target) return { ok: false, error: 'Mandadero no encontrado.' };
+    const res = await apiUpdateCourier(courierId, { transportMode });
+    if (!res.ok) {
+      const msg =
+        res.error || 'No se pudo actualizar el vehículo del mandadero en SQLite.';
+      setSecurityNotice(msg);
+      return { ok: false, error: msg };
+    }
+    const saved = res.courier
+      ? { ...res.courier, password: '' }
+      : { ...target, transportMode };
+    setCouriers((prev) => prev.map((c) => (c.id === courierId ? saved : c)));
+    appendAuditLog(
+      'mandadero',
+      'Validación de medio de transporte',
+      target.nombre,
+      `Medio de transporte autorizado actualizado a "${transportMode}".`,
+    );
+    return { ok: true };
   };
 
   const handleAdminForceReleaseEscrow = (orderId: string) => {
@@ -7335,6 +7745,8 @@ export default function App() {
     setSessionOwnerId(null);
     setSessionBuyerId(null);
     setSessionCourierId(null);
+    knownAppointmentIdsRef.current.clear();
+    appointmentsSeededRef.current = false;
     setSelectedBusinessId(null);
     setActiveLocalId(null);
     setCarrielOpen(false);
@@ -7906,7 +8318,7 @@ export default function App() {
         </main>
       ) : currentView === 'mapa_publico' ? (
         <main className="flex-1">
-          <PublicCisnerosMapView
+          <LazyPublicCisnerosMapView
             businesses={businesses}
             ratings={ratings}
             onEnterLocal={(bizId) => handleEnterLocal(bizId)}

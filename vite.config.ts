@@ -61,6 +61,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**', '**/Gemini_Generated_Image_*.png'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
           runtimeCaching: [
             {
@@ -106,13 +107,46 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/[a-c]\.tile\.openstreetmap\.org\/.*/i,
-              handler: 'StaleWhileRevalidate',
+              urlPattern: /^https:\/\/(?:[a-c]\.)?tile\.openstreetmap\.org\/.*/i,
+              handler: 'CacheFirst',
               options: {
                 cacheName: 'cisneros-map-tiles',
                 expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern:
+                /^https:\/\/server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery\/MapServer\/tile\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cisneros-satellite-tiles',
+                expiration: {
                   maxEntries: 120,
-                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/api\/(?:merchants|site-settings|daily-tags)(?:\?.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'atennto-public-directory-api',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                  purgeOnQuotaError: true,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

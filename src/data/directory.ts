@@ -1676,10 +1676,16 @@ export function hasPhoneContact(raw: string): boolean {
 }
 
 export function getWhatsAppDigits(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  const digits = String(raw || '').replace(/\D/g, '').replace(/^0+/, '');
   if (digits.length < 7) return '';
+  if (digits.startsWith('57')) {
+    const local = digits.slice(2).replace(/^0+/, '');
+    if (local.length === 10) return `57${local}`;
+    if (digits.length === 12) return digits;
+  }
   if (digits.length === 10) return `57${digits}`;
-  return digits;
+  if (digits.length >= 10 && digits.length <= 15) return digits;
+  return `57${digits}`;
 }
 
 export function formatContactDisplay(raw: string): string {
@@ -1945,6 +1951,12 @@ const ZONE_DEFAULT_COORDS: Record<string, { lat: number; lng: number }> = {
   'vereda-la-quiebra': { lat: 6.5195, lng: -75.118 },
   'vereda-el-silencio': { lat: 6.554, lng: -75.108 },
   'veredas-aledanas': { lat: 6.526, lng: -75.072 },
+  // Zonas base para citas a domicilio (CISNEROS_ZONAS)
+  urbano: { lat: 6.539, lng: -75.0875 },
+  estacion: { lat: 6.5382, lng: -75.0884 },
+  vereda_bella_vista: { lat: 6.5468, lng: -75.0812 },
+  vereda_campo_alegre: { lat: 6.5284, lng: -75.0956 },
+  vereda_el_porvenir: { lat: 6.5522, lng: -75.0764 },
 };
 
 function parseLatLngPair(raw?: string): { lat: number; lng: number } | null {
@@ -1974,12 +1986,19 @@ export function getBusinessCoordinates(
     typeof biz.lat === 'number' &&
     Number.isFinite(biz.lat) &&
     typeof biz.lng === 'number' &&
-    Number.isFinite(biz.lng)
+    Number.isFinite(biz.lng) &&
+    biz.lat >= -90 &&
+    biz.lat <= 90 &&
+    biz.lng >= -180 &&
+    biz.lng <= 180 &&
+    (Math.abs(biz.lat) > 0.01 || Math.abs(biz.lng) > 0.01)
   ) {
     return { lat: biz.lat, lng: biz.lng };
   }
   const parsed = parseLatLngPair(biz?.mapsQuery);
-  if (parsed) return parsed;
+  if (parsed && (Math.abs(parsed.lat) > 0.01 || Math.abs(parsed.lng) > 0.01)) {
+    return parsed;
+  }
   const seed = biz?.id ?? 'cisneros-base';
   let hash = 0;
   for (let i = 0; i < seed.length; i += 1) {
@@ -1993,6 +2012,15 @@ export function getBusinessCoordinates(
   };
 }
 
+function normalizeZoneLookupKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
 export function getZoneCoordinates(zoneIdOrLabel?: string): {
   lat: number;
   lng: number;
@@ -2001,15 +2029,30 @@ export function getZoneCoordinates(zoneIdOrLabel?: string): {
   if (ZONE_DEFAULT_COORDS[zoneIdOrLabel]) {
     return ZONE_DEFAULT_COORDS[zoneIdOrLabel];
   }
-  const lower = zoneIdOrLabel.toLowerCase();
-  const matched = CISNEROS_DELIVERY_ZONES.find(
-    (z) =>
-      z.id.toLowerCase() === lower ||
-      z.label.toLowerCase() === lower ||
-      lower.includes(z.label.toLowerCase()),
-  );
+  const norm = normalizeZoneLookupKey(zoneIdOrLabel);
+  const directKey = norm.replace(/[\s]+/g, '-');
+  if (ZONE_DEFAULT_COORDS[directKey]) {
+    return ZONE_DEFAULT_COORDS[directKey];
+  }
+  const underscoreKey = norm.replace(/[\s-]+/g, '_');
+  if (ZONE_DEFAULT_COORDS[underscoreKey]) {
+    return ZONE_DEFAULT_COORDS[underscoreKey];
+  }
+  const matched = CISNEROS_DELIVERY_ZONES.find((z) => {
+    const zId = normalizeZoneLookupKey(z.id);
+    const zLabel = normalizeZoneLookupKey(z.label);
+    return zId === norm || zLabel === norm || norm.includes(zLabel);
+  });
   if (matched && ZONE_DEFAULT_COORDS[matched.id]) {
     return ZONE_DEFAULT_COORDS[matched.id];
+  }
+  const matchedBookingZone = CISNEROS_ZONAS.find((z) => {
+    const zId = normalizeZoneLookupKey(z.id);
+    const zName = normalizeZoneLookupKey(z.name);
+    return zId === norm || zName === norm || norm.includes(zName);
+  });
+  if (matchedBookingZone && ZONE_DEFAULT_COORDS[matchedBookingZone.id]) {
+    return ZONE_DEFAULT_COORDS[matchedBookingZone.id];
   }
   return CISNEROS_CENTER_COORDS;
 }
@@ -2022,7 +2065,12 @@ export function getOrderDeliveryCoordinates(order: OrderRecord): {
     typeof order.lat === 'number' &&
     Number.isFinite(order.lat) &&
     typeof order.lng === 'number' &&
-    Number.isFinite(order.lng)
+    Number.isFinite(order.lng) &&
+    order.lat >= -90 &&
+    order.lat <= 90 &&
+    order.lng >= -180 &&
+    order.lng <= 180 &&
+    (Math.abs(order.lat) > 0.01 || Math.abs(order.lng) > 0.01)
   ) {
     return { lat: order.lat, lng: order.lng };
   }

@@ -136,6 +136,8 @@ export interface AppointmentRecord {
   zoneName?: string;
   clientAddress?: string;
   clientReference?: string;
+  clientLat?: number;
+  clientLng?: number;
   buyerId?: string;
   clientName: string;
   clientPhone: string;

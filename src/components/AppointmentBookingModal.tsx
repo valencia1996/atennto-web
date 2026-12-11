@@ -13,6 +13,7 @@ import {
   Building2,
   CreditCard,
   AlertCircle,
+  LocateFixed,
 } from 'lucide-react';
 import {
   AppointmentPaymentMode,
@@ -23,6 +24,8 @@ import {
   DEFAULT_BUSINESS_BOOKING_CONFIG,
   ServiceModality,
 } from '../types/booking';
+import { getZoneCoordinates } from '../data/directory';
+import { LazyCheckoutLocationMap } from './LazyLeafletMaps';
 import {
   buildAppointmentWhatsAppMessage,
   formatFriendlyDateEs,
@@ -111,10 +114,20 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   }, [isOpen, onClose]);
   const [clientAddress, setClientAddress] = useState<string>(currentBuyer?.direccion || '');
   const [clientReference, setClientReference] = useState<string>('');
+  const [clientLat, setClientLat] = useState<number>(
+    () => getZoneCoordinates(CISNEROS_ZONAS[0].id).lat,
+  );
+  const [clientLng, setClientLng] = useState<number>(
+    () => getZoneCoordinates(CISNEROS_ZONAS[0].id).lng,
+  );
+  const [hasCustomPin, setHasCustomPin] = useState<boolean>(false);
+  const [gpsLoading, setGpsLoading] = useState<boolean>(false);
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
   const [clientNotes, setClientNotes] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<AppointmentPaymentMode>('pago_en_sitio');
   const [habeasAccepted, setHabeasAccepted] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmittingBooking, setIsSubmittingBooking] = useState<boolean>(false);
   const [verifyingWompiRef, setVerifyingWompiRef] = useState<string | null>(null);
   const [confirmedAppointment, setConfirmedAppointment] =
     useState<AppointmentRecord | null>(null);
@@ -129,6 +142,12 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setStep(1);
     setModality(defMod);
     setSelectedZoneId(CISNEROS_ZONAS[0].id);
+    const baseZoneCoords = getZoneCoordinates(CISNEROS_ZONAS[0].id);
+    setClientLat(baseZoneCoords.lat);
+    setClientLng(baseZoneCoords.lng);
+    setHasCustomPin(false);
+    setGpsLoading(false);
+    setGpsNotice(null);
     // Elegir el primer día habilitado en la agenda del negocio
     const firstEnabledDate =
       dateOptions.find((d) => effectiveConfig.weeklySchedule?.[d.dayOfWeek]?.enabled)
@@ -151,6 +170,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       Boolean(service.requiresDepositForHome || effectiveConfig.requireDepositForHome);
     setPaymentMode(requiresDep && canUseWompi && onLaunchWompiPayment ? 'anticipo_wompi' : 'pago_en_sitio');
   }, [isOpen, service?.id]);
+
+  // Actualizar coordenadas base al cambiar de zona/vereda si el cliente no movió el pin manualmente
+  useEffect(() => {
+    if (hasCustomPin) return;
+    const coords = getZoneCoordinates(selectedZoneId);
+    setClientLat(coords.lat);
+    setClientLng(coords.lng);
+  }, [selectedZoneId, hasCustomPin]);
 
   // Ajustar modalidad de pago automáticamente si el negocio exige anticipo para domicilio
   const mustPayDeposit = useMemo(() => {
@@ -256,6 +283,61 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     }
   };
 
+  const handleResetPinToZone = () => {
+    const coords = getZoneCoordinates(selectedZoneId);
+    setClientLat(coords.lat);
+    setClientLng(coords.lng);
+    setHasCustomPin(false);
+    setGpsNotice('Usando coordenadas base de la zona seleccionada.');
+  };
+
+  const handleCaptureBookingGps = () => {
+    setGpsNotice(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      handleResetPinToZone();
+      setGpsNotice(
+        'Sin GPS automático en este dispositivo. Usamos las coordenadas base de tu vereda; puedes ajustar el pin en el mapa.',
+      );
+      return;
+    }
+    setGpsLoading(true);
+    const onSuccess = (pos: GeolocationPosition, approx = false) => {
+      setGpsLoading(false);
+      setClientLat(Number(pos.coords.latitude.toFixed(6)));
+      setClientLng(Number(pos.coords.longitude.toFixed(6)));
+      setHasCustomPin(true);
+      setGpsNotice(
+        approx
+          ? `Pin aproximado capturado (±${Math.round(pos.coords.accuracy)} m).`
+          : `Ubicación GPS capturada (±${Math.round(pos.coords.accuracy)} m).`,
+      );
+    };
+    const onFinalFail = (err: GeolocationPositionError) => {
+      setGpsLoading(false);
+      setGpsNotice(
+        err.code === 1
+          ? 'Permiso GPS denegado. Mantenemos las coordenadas base de la vereda; puedes mover el pin o continuar.'
+          : 'Señal GPS débil. Mantenemos las coordenadas base de la vereda; puedes tocar el mapa o continuar tu cita.',
+      );
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => onSuccess(pos, false),
+      (err) => {
+        if (err.code === 1) {
+          onFinalFail(err);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos) => onSuccess(pos, true),
+          onFinalFail,
+          { enableHighAccuracy: false, maximumAge: 180000, timeout: 5000 },
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 45000, timeout: 6000 },
+    );
+  };
+
   const handleNextStep = () => {
     setFormError(null);
     if (step === 1) {
@@ -340,6 +422,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         modality === 'a_domicilio' && clientReference.trim()
           ? clientReference.trim()
           : undefined,
+      clientLat: modality === 'a_domicilio' ? clientLat : undefined,
+      clientLng: modality === 'a_domicilio' ? clientLng : undefined,
       buyerId: currentBuyer?.id,
       clientName: clientName.trim(),
       clientPhone: clientPhone.trim(),
@@ -356,6 +440,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   };
 
   const handleConfirmBooking = async () => {
+    if (isSubmittingBooking) return;
     setFormError(null);
     if (!habeasAccepted) {
       setFormError(
@@ -364,99 +449,104 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       return;
     }
 
-    const cleanBuyerId =
-      currentBuyer?.id || clientPhone.replace(/\D/g, '') || 'guest_booking';
-    const consentRes = await apiRecordLegalConsent({
-      user_id: cleanBuyerId,
-      role: 'buyer',
-      consent_type: 'buyer_booking_habeas',
-      accepted: true,
-    });
-    if (!consentRes.ok) {
-      setFormError(
-        consentRes.error ||
-          'No fue posible registrar tu autorización de Habeas Data (Ley 1581) en el servidor. Intenta nuevamente.'
-      );
-      return;
-    }
-
-    const wantsOnlinePayment =
-      (paymentMode === 'anticipo_wompi' || paymentMode === 'pago_total_wompi') &&
-      canUseWompi &&
-      typeof onLaunchWompiPayment === 'function' &&
-      totalCop > 0;
-
-    if (wantsOnlinePayment && onLaunchWompiPayment) {
-      const intentRes = await apiCreatePaymentIntent({
-        flowType: 'anticipo_cita',
-        entityId: businessId,
-        serviceId: service.id,
-        paymentMode,
-        modality,
-        zoneId: modality === 'a_domicilio' ? selectedZone.id : undefined,
-        clientName: clientName.trim(),
-        clientPhone: clientPhone.trim(),
-        date: selectedDate,
-        startTime: selectedSlotStart,
-        endTime: selectedSlotEnd || undefined,
-        durationMinutes,
+    setIsSubmittingBooking(true);
+    try {
+      const cleanBuyerId =
+        currentBuyer?.id || clientPhone.replace(/\D/g, '') || 'guest_booking';
+      const consentRes = await apiRecordLegalConsent({
+        user_id: cleanBuyerId,
+        role: 'buyer',
+        consent_type: 'buyer_booking_habeas',
+        accepted: true,
       });
-
-      if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
+      if (!consentRes.ok) {
         setFormError(
-          intentRes.error ||
-            'No fue posible generar la firma de integridad Wompi en el servidor. Intenta de nuevo o elige pago en sitio.'
+          consentRes.error ||
+            'No fue posible registrar tu autorización de Habeas Data (Ley 1581) en el servidor. Intenta nuevamente.'
         );
         return;
       }
 
-      const ref = intentRes.reference;
-      const serverAmount = intentRes.amountCop;
+      const wantsOnlinePayment =
+        (paymentMode === 'anticipo_wompi' || paymentMode === 'pago_total_wompi') &&
+        canUseWompi &&
+        typeof onLaunchWompiPayment === 'function' &&
+        totalCop > 0;
 
-      onLaunchWompiPayment({
-        amountCop: serverAmount,
-        subtotalBaseCop: serverAmount,
-        reference: ref,
-        concepto:
-          intentRes.concept ||
-          intentRes.concepto ||
-          `${
-            paymentMode === 'anticipo_wompi' ? 'Anticipo cita' : 'Pago cita'
-          }: ${service.nombre} en ${businessName}`,
-        tipoFlujo: 'anticipo_cita',
-        entidadId: businessId,
-        entidadNombre: businessName,
-        integritySignature: intentRes.integrity ?? null,
-        onResult: (status) => {
-          if (status === 'APPROVED' || status === 'PENDING') {
-            // Sin mutación optimista: nunca marcamos wompiPaid=true ni 'confirmada'
-            // en el cliente hasta recibir confirmación oficial del webhook en servidor.
-            setVerifyingWompiRef(ref);
-            void apiFetchMerchants();
-            void apiFetchAppointments();
-            const pendingRecord = buildAppointmentDraft(false, ref);
-            finalizeAppointment(pendingRecord);
-          } else {
-            setVerifyingWompiRef(null);
-            setFormError(
-              'El pago en línea no fue aprobado. Puedes reintentar o coordinar directamente con el establecimiento.'
-            );
-          }
-        },
-      });
-      return;
-    }
+      if (wantsOnlinePayment && onLaunchWompiPayment) {
+        const intentRes = await apiCreatePaymentIntent({
+          flowType: 'anticipo_cita',
+          entityId: businessId,
+          serviceId: service.id,
+          paymentMode,
+          modality,
+          zoneId: modality === 'a_domicilio' ? selectedZone.id : undefined,
+          clientName: clientName.trim(),
+          clientPhone: clientPhone.trim(),
+          date: selectedDate,
+          startTime: selectedSlotStart,
+          endTime: selectedSlotEnd || undefined,
+          durationMinutes,
+        });
 
-    const draft = buildAppointmentDraft(false);
-    const createdRes = await apiCreateAppointment(draft);
-    if (!createdRes.ok || !createdRes.appointment) {
-      setFormError(
-        createdRes.error ||
-          'No fue posible guardar la cita en el servidor de ATENNTO. Intenta de nuevo en unos segundos.'
-      );
-      return;
+        if (!intentRes.ok || !intentRes.reference || !intentRes.amountCop) {
+          setFormError(
+            intentRes.error ||
+              'No fue posible generar la firma de integridad Wompi en el servidor. Intenta de nuevo o elige pago en sitio.'
+          );
+          return;
+        }
+
+        const ref = intentRes.reference;
+        const serverAmount = intentRes.amountCop;
+
+        onLaunchWompiPayment({
+          amountCop: serverAmount,
+          subtotalBaseCop: serverAmount,
+          reference: ref,
+          concepto:
+            intentRes.concept ||
+            intentRes.concepto ||
+            `${
+              paymentMode === 'anticipo_wompi' ? 'Anticipo cita' : 'Pago cita'
+            }: ${service.nombre} en ${businessName}`,
+          tipoFlujo: 'anticipo_cita',
+          entidadId: businessId,
+          entidadNombre: businessName,
+          integritySignature: intentRes.integrity ?? null,
+          onResult: (status) => {
+            if (status === 'APPROVED' || status === 'PENDING') {
+              // Sin mutación optimista: nunca marcamos wompiPaid=true ni 'confirmada'
+              // en el cliente hasta recibir confirmación oficial del webhook en servidor.
+              setVerifyingWompiRef(ref);
+              void apiFetchMerchants();
+              void apiFetchAppointments();
+              const pendingRecord = buildAppointmentDraft(false, ref);
+              finalizeAppointment(pendingRecord);
+            } else {
+              setVerifyingWompiRef(null);
+              setFormError(
+                'El pago en línea no fue aprobado. Puedes reintentar o coordinar directamente con el establecimiento.'
+              );
+            }
+          },
+        });
+        return;
+      }
+
+      const draft = buildAppointmentDraft(false);
+      const createdRes = await apiCreateAppointment(draft);
+      if (!createdRes.ok || !createdRes.appointment) {
+        setFormError(
+          createdRes.error ||
+            'No fue posible guardar la cita en el servidor de ATENNTO. Intenta de nuevo en unos segundos.'
+        );
+        return;
+      }
+      finalizeAppointment(createdRes.appointment);
+    } finally {
+      setIsSubmittingBooking(false);
     }
-    finalizeAppointment(createdRes.appointment);
   };
 
   const whatsappConfirmUrl = confirmedAppointment
@@ -970,6 +1060,47 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
                     />
                   </div>
+                  <div className="pt-1 space-y-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1D3557]">
+                        Pin GPS de apoyo para el profesional (opcional)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCaptureBookingGps}
+                        disabled={gpsLoading}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143326] disabled:bg-slate-400 text-white text-[11px] font-semibold transition-colors"
+                      >
+                        <LocateFixed className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {gpsLoading ? 'Buscando GPS...' : 'Capturar mi GPS'}
+                        </span>
+                      </button>
+                    </div>
+                    <LazyCheckoutLocationMap
+                      lat={clientLat}
+                      lng={clientLng}
+                      popupTitle="Punto de atención a domicilio"
+                      zoneLabel={selectedZone.name}
+                      onResetToZone={handleResetPinToZone}
+                      onChangeCoords={(lat, lng) => {
+                        setClientLat(lat);
+                        setClientLng(lng);
+                        setHasCustomPin(true);
+                        setGpsNotice('Pin ajustado manualmente en el mapa.');
+                      }}
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        Pin: {clientLat.toFixed(6)}, {clientLng.toFixed(6)}
+                      </span>
+                      {gpsNotice && (
+                        <span className="font-semibold text-[#1B4332]">
+                          {gpsNotice}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1185,8 +1316,9 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               ) : (
                 <button
                   type="button"
+                  disabled={isSubmittingBooking}
                   onClick={handleConfirmBooking}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-sm font-bold transition-colors shadow-sm"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-bold transition-colors shadow-sm"
                 >
                   {paymentMode === 'anticipo_wompi' &&
                   canUseWompi &&
@@ -1195,13 +1327,17 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                     <>
                       <CreditCard className="w-4 h-4" />
                       <span>
-                        Pagar anticipo (${depositCop.toLocaleString('es-CO')})
+                        {isSubmittingBooking
+                          ? 'Procesando...'
+                          : `Pagar anticipo ($${depositCop.toLocaleString('es-CO')})`}
                       </span>
                     </>
                   ) : (
                     <>
                       <CheckCircle className="w-4 h-4" />
-                      <span>Confirmar cita</span>
+                      <span>
+                        {isSubmittingBooking ? 'Confirmando...' : 'Confirmar cita'}
+                      </span>
                     </>
                   )}
                 </button>

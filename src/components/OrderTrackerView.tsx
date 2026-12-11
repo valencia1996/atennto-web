@@ -47,7 +47,7 @@ import {
   CocoStampSelector,
   getBusinessAttentionStats,
 } from './CocoStamp';
-import { CustomerLiveTrackerMap } from './LeafletMapViews';
+import { LazyCustomerLiveTrackerMap } from './LazyLeafletMaps';
 
 interface OrderTrackerViewProps {
   order: OrderRecord;
@@ -705,7 +705,7 @@ export function OrderTrackerView({
               )}
           </div>
 
-          <CustomerLiveTrackerMap
+          <LazyCustomerLiveTrackerMap
             order={order}
             business={business}
             courier={courier}

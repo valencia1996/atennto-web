@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   Circle,
@@ -22,26 +22,32 @@ import {
   type OrderRecord,
 } from '../data/directory';
 import {
+  CISNEROS_NORDESTE_BOUNDS,
   ESRI_SATELLITE_URL,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
+  OSM_STREETS_URL,
+  getCourierEffectiveCoords,
+  getTransportMeta,
+  isBusinessLocationCalibrated,
+  parseSafeCoordinates,
+  type BaseMapLayerMode,
+} from '../utils/mapHelpers';
+import {
   LiveOperationsMap,
   MapClickController,
   MapResizeController,
-  OSM_STREETS_URL,
   createMapPinIcon,
-  getCourierEffectiveCoords,
-  getTransportMeta,
-  type BaseMapLayerMode,
 } from './LiveOperationsMap';
+import {
+  MapSignalFallbackNotice,
+  ensureSafeLeafletDefaultIcon,
+  useTileResilience,
+} from './mapResilience';
 
-export function isBusinessLocationCalibrated(business: BusinessRecord): boolean {
-  if (typeof business.lat !== 'number' || typeof business.lng !== 'number') {
-    return false;
-  }
-  const nearDefault =
-    Math.abs(business.lat - CISNEROS_CENTER_COORDS.lat) < 0.00005 &&
-    Math.abs(business.lng - CISNEROS_CENTER_COORDS.lng) < 0.00005;
-  return !nearDefault;
-}
+ensureSafeLeafletDefaultIcon();
+
+export { isBusinessLocationCalibrated };
 
 function PanToCoords({ lat, lng }: { lat: number; lng: number }) {
   const map = useMap();
@@ -57,22 +63,68 @@ function PanToCoords({ lat, lng }: { lat: number; lng: number }) {
   return null;
 }
 
+function MapTouchDragController({ enabled }: { enabled: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    if (enabled) {
+      map.dragging.enable();
+    } else {
+      map.dragging.disable();
+    }
+  }, [map, enabled]);
+  return null;
+}
+
 interface CheckoutLocationMapProps {
   lat: number;
   lng: number;
   onChangeCoords: (lat: number, lng: number) => void;
   allowSatellite?: boolean;
   popupTitle?: string;
+  onResetToZone?: () => void;
+  resetZoneLabel?: string;
+  zoneLabel?: string;
 }
 
-export function CheckoutLocationMap({
+const CheckoutLocationMapBase = function CheckoutLocationMap({
   lat,
   lng,
   onChangeCoords,
   allowSatellite = false,
   popupTitle = 'Punto exacto de entrega',
+  onResetToZone,
+  resetZoneLabel = 'Usar centro de la vereda',
+  zoneLabel,
 }: CheckoutLocationMapProps) {
   const [layerMode, setLayerMode] = useState<BaseMapLayerMode>('streets');
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)')?.matches ||
+      'ontouchstart' in window
+    );
+  });
+  const [touchPanUnlocked, setTouchPanUnlocked] = useState<boolean>(false);
+
+  const onChangeCoordsRef = useRef(onChangeCoords);
+  onChangeCoordsRef.current = onChangeCoords;
+  const onResetToZoneRef = useRef(onResetToZone);
+  onResetToZoneRef.current = onResetToZone;
+
+  const safeCoords = useMemo(
+    () => parseSafeCoordinates(lat, lng) ?? CISNEROS_CENTER_COORDS,
+    [lat, lng],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(pointer: coarse)');
+    setIsTouchDevice(mq.matches || 'ontouchstart' in window);
+  }, []);
+
+  const draggingEnabled = !isTouchDevice || touchPanUnlocked;
+  const tileResilience = useTileResilience(layerMode);
+
   const tileUrl =
     layerMode === 'satellite' ? ESRI_SATELLITE_URL : OSM_STREETS_URL;
   const tileAttribution =
@@ -85,68 +137,126 @@ export function CheckoutLocationMap({
     [],
   );
 
+  const stableHandleClick = useMemo(
+    () => (nextLat: number, nextLng: number) => {
+      onChangeCoordsRef.current(nextLat, nextLng);
+    },
+    [],
+  );
+
   return (
     <div className="space-y-1.5">
-      {allowSatellite && (
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="text-slate-600 font-medium">
-            Arrastra el pin o haz clic sobre el techo real del comercio
-          </span>
-          <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="text-slate-600 font-medium">
+          {allowSatellite
+            ? 'Arrastra el pin o haz clic sobre el techo real del comercio'
+            : isTouchDevice && !touchPanUnlocked
+              ? 'Toca el mapa para mover el pin (deslizar desplaza el formulario)'
+              : 'Toca el mapa o arrastra el pin rojo hasta tu punto exacto'}
+        </span>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isTouchDevice && (
             <button
               type="button"
-              onClick={() => setLayerMode('streets')}
-              className={`px-2.5 py-1 font-semibold transition-colors ${
-                layerMode === 'streets'
-                  ? 'bg-[#1D3557] text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
+              onClick={() => setTouchPanUnlocked((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
+                touchPanUnlocked
+                  ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                  : 'bg-white text-[#1D3557] border-slate-300 hover:bg-slate-100'
               }`}
             >
-              Calles
+              {touchPanUnlocked ? 'Listo (desplazar)' : 'Ajustar pin / Mover mapa'}
             </button>
+          )}
+          {onResetToZone && (
             <button
               type="button"
-              onClick={() => setLayerMode('satellite')}
-              className={`px-2.5 py-1 font-semibold border-l border-slate-300 transition-colors ${
-                layerMode === 'satellite'
-                  ? 'bg-[#6B1724] text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              onClick={() => onResetToZoneRef.current?.()}
+              className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold transition-colors"
             >
-              Satélite real
+              {resetZoneLabel}
             </button>
-          </div>
+          )}
+          {allowSatellite && (
+            <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+              <button
+                type="button"
+                onClick={() => setLayerMode('streets')}
+                className={`px-2.5 py-1 font-semibold transition-colors ${
+                  layerMode === 'streets'
+                    ? 'bg-[#1D3557] text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Calles
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayerMode('satellite')}
+                className={`px-2.5 py-1 font-semibold border-l border-slate-300 transition-colors ${
+                  layerMode === 'satellite'
+                    ? 'bg-[#6B1724] text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Satélite real
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       <div
-        className="h-52 sm:h-56 w-full rounded-xl overflow-hidden border border-slate-300 relative isolate z-[1] bg-slate-100"
+        className={`h-52 sm:h-56 w-full rounded-xl overflow-hidden border border-slate-300 relative isolate z-[1] bg-slate-100 ${
+          !draggingEnabled ? 'atennto-map-touch-scroll touch-pan-y' : ''
+        }`}
         aria-label="Mapa interactivo para fijar ubicación en Cisneros"
       >
+        <MapSignalFallbackNotice
+          isOffline={tileResilience.isOffline}
+          tilesDegraded={tileResilience.tilesDegraded}
+          zoneLabel={zoneLabel}
+          onRetry={tileResilience.retryTiles}
+        />
+
         <MapContainer
-          center={[lat, lng]}
+          center={[safeCoords.lat, safeCoords.lng]}
           zoom={16}
-          scrollWheelZoom
-          className="h-full w-full"
+          minZoom={MAP_MIN_ZOOM}
+          maxZoom={MAP_MAX_ZOOM}
+          maxBounds={CISNEROS_NORDESTE_BOUNDS}
+          maxBoundsViscosity={0.85}
+          scrollWheelZoom={false}
+          dragging={draggingEnabled}
+          className={`h-full w-full ${!draggingEnabled ? 'touch-pan-y' : ''}`}
         >
           <TileLayer
-            key={layerMode}
+            key={`${layerMode}-${tileResilience.tileRetryKey}`}
             url={tileUrl}
             attribution={tileAttribution}
-            maxZoom={19}
+            maxZoom={MAP_MAX_ZOOM}
+            keepBuffer={1}
+            updateWhenIdle
+            updateWhenZooming={false}
+            eventHandlers={{
+              load: tileResilience.handleTileLoad,
+              tileerror: tileResilience.handleTileError,
+            }}
           />
           <MapResizeController />
-          <PanToCoords lat={lat} lng={lng} />
-          <MapClickController onClick={onChangeCoords} />
+          <MapTouchDragController enabled={draggingEnabled} />
+          <PanToCoords lat={safeCoords.lat} lng={safeCoords.lng} />
+          <MapClickController onClick={stableHandleClick} />
 
           <Marker
-            position={[lat, lng]}
+            position={[safeCoords.lat, safeCoords.lng]}
             draggable
             icon={pinIcon}
             eventHandlers={{
               dragend(e) {
                 const pos = (e.target as L.Marker).getLatLng();
-                onChangeCoords(
+                onChangeCoordsRef.current(
                   Number(pos.lat.toFixed(6)),
                   Number(pos.lng.toFixed(6)),
                 );
@@ -157,7 +267,8 @@ export function CheckoutLocationMap({
               <div className="text-xs">
                 <p className="font-bold text-[#1D3557]">{popupTitle}</p>
                 <p className="text-slate-600">
-                  Arrastra este marcador o toca el mapa
+                  {zoneLabel ? `${zoneLabel} · ` : ''}Arrastra este marcador o
+                  toca el mapa
                 </p>
               </div>
             </Popup>
@@ -166,7 +277,20 @@ export function CheckoutLocationMap({
       </div>
     </div>
   );
-}
+};
+
+// Evita re-renderizar o re-descargar tiles al teclear en formularios padre (dirección/notas)
+export const CheckoutLocationMap = memo(
+  CheckoutLocationMapBase,
+  (prev, next) =>
+    prev.lat === next.lat &&
+    prev.lng === next.lng &&
+    prev.allowSatellite === next.allowSatellite &&
+    prev.popupTitle === next.popupTitle &&
+    prev.resetZoneLabel === next.resetZoneLabel &&
+    prev.zoneLabel === next.zoneLabel &&
+    Boolean(prev.onResetToZone) === Boolean(next.onResetToZone),
+);
 
 interface SuperadminBusinessesMapProps {
   businesses: BusinessRecord[];
@@ -191,6 +315,13 @@ export function SuperadminBusinessesMap({
   onSelectBusiness,
   onMoveSelectedCoords,
 }: SuperadminBusinessesMapProps) {
+  const tileResilience = useTileResilience(mapLayer);
+  const safeSelectedCoords = useMemo(
+    () =>
+      parseSafeCoordinates(selectedCoords.lat, selectedCoords.lng) ??
+      CISNEROS_CENTER_COORDS,
+    [selectedCoords.lat, selectedCoords.lng],
+  );
   const tileUrl =
     mapLayer === 'satellite' ? ESRI_SATELLITE_URL : OSM_STREETS_URL;
   const tileAttribution =
@@ -208,20 +339,40 @@ export function SuperadminBusinessesMap({
       className="h-[380px] sm:h-[460px] w-full rounded-xl overflow-hidden border border-slate-300 relative isolate z-[1] bg-slate-100"
       aria-label="Mapa de calibración real de comercios y mandaderos en vivo en Cisneros"
     >
+      <MapSignalFallbackNotice
+        isOffline={tileResilience.isOffline}
+        tilesDegraded={tileResilience.tilesDegraded}
+        zoneLabel="Cisneros"
+        onRetry={tileResilience.retryTiles}
+      />
       <MapContainer
-        center={[selectedCoords.lat, selectedCoords.lng]}
+        center={[safeSelectedCoords.lat, safeSelectedCoords.lng]}
         zoom={16}
+        minZoom={MAP_MIN_ZOOM}
+        maxZoom={MAP_MAX_ZOOM}
+        maxBounds={CISNEROS_NORDESTE_BOUNDS}
+        maxBoundsViscosity={0.85}
         scrollWheelZoom
         className="h-full w-full"
       >
         <TileLayer
-          key={mapLayer}
+          key={`${mapLayer}-${tileResilience.tileRetryKey}`}
           url={tileUrl}
           attribution={tileAttribution}
-          maxZoom={19}
+          maxZoom={MAP_MAX_ZOOM}
+          keepBuffer={1}
+          updateWhenIdle
+          updateWhenZooming={false}
+          eventHandlers={{
+            load: tileResilience.handleTileLoad,
+            tileerror: tileResilience.handleTileError,
+          }}
         />
         <MapResizeController />
-        <PanToCoords lat={selectedCoords.lat} lng={selectedCoords.lng} />
+        <PanToCoords
+          lat={safeSelectedCoords.lat}
+          lng={safeSelectedCoords.lng}
+        />
         <MapClickController onClick={onMoveSelectedCoords} />
 
         {businesses.map((biz) => {

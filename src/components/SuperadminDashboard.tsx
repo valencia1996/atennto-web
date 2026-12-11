@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -37,6 +38,7 @@ import {
   MessageCircle,
   PauseCircle,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
@@ -57,7 +59,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  copyBusinessDirectUrl,
+  downloadBusinessQrPng,
+} from '../utils/businessShareQr';
 import { jsPDF } from 'jspdf';
+import { compressImageUnder500Kb } from '../services/repositories/mediaService';
 import {
   Bar,
   BarChart,
@@ -118,11 +125,17 @@ import { ResilientImage } from './ResilientImage';
 import { CocoRubberStamp, getBusinessAttentionStats } from './CocoStamp';
 import { getOrderBreakdown } from '../utils/dispatchRouting';
 import { BusinessLocationCalibrator } from './BusinessLocationCalibrator';
-import { ControlTowerLiveMap } from './ControlTowerLiveMap';
-import { CourierGpsHistoryPanel } from './CourierGpsHistoryPanel';
+import {
+  ControlTowerLiveMap,
+  type RadarCourierMeta,
+} from './ControlTowerLiveMap';
+import {
+  LazyCheckoutLocationMap,
+  LazyCourierGpsHistoryPanel,
+} from './LazyLeafletMaps';
+import { parseCoordinateDraftInput } from '../utils/mapHelpers';
 import { CourierSecurityAuditPanel } from './CourierSecurityAuditPanel';
 import { MerchantKybAuditPanel } from './MerchantKybAuditPanel';
-import { CheckoutLocationMap } from './LeafletMapViews';
 import { PlatformGrowthSummary } from './PlatformGrowthSummary';
 import {
   DailyTagsPanel,
@@ -135,6 +148,7 @@ import { PushNotificationsControlPanel } from './PushNotificationsControlPanel';
 import { SiteMediaAdminTab } from './SiteMediaAdminTab';
 import { HomeGalleryAdminTab } from './HomeGalleryAdminTab';
 import { ComplianceReadOnlyTab } from './ComplianceReadOnlyTab';
+import { CocoContextAdminTab } from './CocoContextAdminTab';
 import {
   DEFAULT_SITE_MEDIA_SETTINGS,
   type SiteMediaSettings,
@@ -162,6 +176,10 @@ import {
   type AdminProfileRecord,
   type AdminProfileRole,
 } from '../utils/adminSecurity';
+import {
+  apiFetchAdminCourierRadar,
+  type ServerCourierRadarEntry,
+} from '../utils/apiClient';
 
 type AdminSectionId =
   | 'resumen'
@@ -189,6 +207,7 @@ type SuperadminTab =
   | 'etiquetas'
   | 'notificaciones_push'
   | 'seguridad_torre'
+  | 'contexto_coco'
   | 'cumplimiento_legal';
 
 interface SuperadminDashboardProps {
@@ -242,8 +261,12 @@ interface SuperadminDashboardProps {
     businessId: string,
     reason?: string,
   ) => Promise<{ ok: boolean; error?: string } | void> | void;
-  onValidateAndPublishPendingBusiness?: (businessId: string) => void;
-  onDiscardPendingBusiness?: (businessId: string) => void;
+  onValidateAndPublishPendingBusiness?: (
+    businessId: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onDiscardPendingBusiness?: (
+    businessId: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onAdminUpdateBusiness: (
     updated: BusinessRecord,
   ) => Promise<{ ok: boolean; error?: string; merchant?: BusinessRecord } | void> | void;
@@ -325,7 +348,7 @@ interface SuperadminDashboardProps {
   onUpdateCourierTransport?: (
     courierId: string,
     transportMode: TransportModeId,
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onUpdateCourierGps?: (
     courierId: string,
     coords: { lat: number; lng: number; accuracy?: number },
@@ -397,13 +420,18 @@ interface SuperadminDashboardProps {
   onUpdateAdminProfilePermissions?: (
     profileId: string,
     permissions: AdminPermissionsMap,
-  ) => void;
-  onToggleAdminProfileActive?: (profileId: string, active: boolean) => void;
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onToggleAdminProfileActive?: (
+    profileId: string,
+    active: boolean,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onResetAdminProfilePassword?: (
     profileId: string,
     newPassword: string,
   ) => Promise<{ ok: boolean; error?: string }>;
-  onDeleteAdminProfile?: (profileId: string) => void;
+  onDeleteAdminProfile?: (
+    profileId: string,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   pushRegistry?: Record<string, UserPushSubscriptionRecord>;
   notificationPermission?: NotificationPermissionState;
   globalBroadcasts?: GlobalBroadcastRecord[];
@@ -456,13 +484,32 @@ function readFileAsDataUrl(
   file: File,
   onSuccess: (dataUrl: string) => void,
 ): void {
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      onSuccess(reader.result);
-    }
+  const fallbackRead = () => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onSuccess(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
-  reader.readAsDataURL(file);
+
+  if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
+    compressImageUnder500Kb(file)
+      .then((compressed) => {
+        if (compressed?.dataUrl) {
+          onSuccess(compressed.dataUrl);
+        } else {
+          fallbackRead();
+        }
+      })
+      .catch(() => {
+        fallbackRead();
+      });
+    return;
+  }
+
+  fallbackRead();
 }
 
 function generateReadablePassword(prefix = 'Cisneros'): string {
@@ -496,9 +543,11 @@ function buildWhatsAppRecoveryHref(
   rawPhone: string,
   message: string,
 ): string | null {
-  const digits = rawPhone.replace(/\D/g, '');
+  const digits = rawPhone.replace(/\D/g, '').replace(/^0+/, '');
   if (digits.length < 7) return null;
-  const intl = digits.startsWith('57') ? digits : `57${digits}`;
+  const intl = digits.startsWith('57')
+    ? digits.slice(0, 12)
+    : `57${digits.slice(-10)}`;
   return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
 }
 
@@ -721,6 +770,79 @@ export function SuperadminDashboard({
   const toggleRevealPassword = (key: string) => {
     setRevealedPasswords((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  const [radarEntries, setRadarEntries] = useState<ServerCourierRadarEntry[]>(
+    [],
+  );
+  const [radarGeneratedAtColombia, setRadarGeneratedAtColombia] = useState<
+    string | null
+  >(null);
+  const [isRefreshingRadar, setIsRefreshingRadar] = useState(false);
+
+  const refreshAdminCourierRadar = useCallback(async () => {
+    setIsRefreshingRadar(true);
+    try {
+      const res = await apiFetchAdminCourierRadar();
+      if (res.ok) {
+        setRadarEntries(res.couriers);
+        setRadarGeneratedAtColombia(res.generatedAtColombia ?? null);
+      }
+    } finally {
+      setIsRefreshingRadar(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'mapa_gps') return;
+    void refreshAdminCourierRadar();
+    const timer = window.setInterval(() => {
+      void refreshAdminCourierRadar();
+    }, 30_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [activeTab, refreshAdminCourierRadar]);
+
+  const { radarMergedCouriers, radarMetaByCourierId } = useMemo(() => {
+    if (radarEntries.length === 0) {
+      return {
+        radarMergedCouriers: couriers,
+        radarMetaByCourierId: {} as Record<string, RadarCourierMeta>,
+      };
+    }
+    const entryMap = new Map<string, ServerCourierRadarEntry>();
+    radarEntries.forEach((entry) => entryMap.set(entry.id, entry));
+
+    const meta: Record<string, RadarCourierMeta> = {};
+    const merged = couriers.map((c) => {
+      const entry = entryMap.get(c.id);
+      if (!entry) return c;
+      meta[c.id] = {
+        radarStatus: entry.radarStatus,
+        minutesSinceReport: entry.minutesSinceReport,
+        lastReportedColombia: entry.lastReportedColombia,
+      };
+      return {
+        ...c,
+        inService: entry.inService,
+        lat: typeof entry.lat === 'number' ? entry.lat : c.lat,
+        lng: typeof entry.lng === 'number' ? entry.lng : c.lng,
+        gpsAccuracy:
+          typeof entry.gpsAccuracy === 'number'
+            ? entry.gpsAccuracy
+            : c.gpsAccuracy,
+        gpsUpdatedAt:
+          typeof entry.lastReportedAtMs === 'number'
+            ? entry.lastReportedAtMs
+            : c.gpsUpdatedAt,
+        gpsHistory:
+          Array.isArray(entry.gpsHistory) && entry.gpsHistory.length > 0
+            ? entry.gpsHistory
+            : c.gpsHistory,
+      };
+    });
+    return { radarMergedCouriers: merged, radarMetaByCourierId: meta };
+  }, [couriers, radarEntries]);
 
   const ownerMap = useMemo(() => {
     const map = new Map<string, OwnerRecord>();
@@ -2275,6 +2397,11 @@ export function SuperadminDashboard({
             module: 'sistema_equipo_auditoria',
           },
           {
+            id: 'contexto_coco',
+            label: 'Contexto COCO IA',
+            module: 'sistema_equipo_auditoria',
+          },
+          {
             id: 'auditoria',
             label: `Logs y Respaldos (${auditLogs.length})`,
             module: 'sistema_equipo_auditoria',
@@ -3295,11 +3422,19 @@ export function SuperadminDashboard({
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               if (onValidateAndPublishPendingBusiness) {
-                                onValidateAndPublishPendingBusiness(
-                                  pendingBiz.id,
-                                );
+                                const res =
+                                  await onValidateAndPublishPendingBusiness(
+                                    pendingBiz.id,
+                                  );
+                                if (res && !res.ok) {
+                                  notify(
+                                    res.error ||
+                                      `No se pudo publicar "${pendingBiz.nombre}" en SQLite.`,
+                                  );
+                                  return;
+                                }
                               } else {
                                 onSetBusinessPublicStatus(
                                   pendingBiz.id,
@@ -3321,14 +3456,30 @@ export function SuperadminDashboard({
 
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               if (onDiscardPendingBusiness) {
-                                onDiscardPendingBusiness(pendingBiz.id);
+                                const res = await onDiscardPendingBusiness(
+                                  pendingBiz.id,
+                                );
+                                if (res && !res.ok) {
+                                  notify(
+                                    res.error ||
+                                      `No se pudo descartar "${pendingBiz.nombre}" en SQLite.`,
+                                  );
+                                  return;
+                                }
                               } else {
-                                onRejectBusinessKyb?.(
+                                const res = await onRejectBusinessKyb?.(
                                   pendingBiz.id,
                                   'Descartado desde Comercios por Aprobar (Torre de Control).',
                                 );
+                                if (res && !res.ok) {
+                                  notify(
+                                    res.error ||
+                                      `No se pudo descartar "${pendingBiz.nombre}" en SQLite.`,
+                                  );
+                                  return;
+                                }
                               }
                               notify(
                                 `Solicitud de "${pendingBiz.nombre}" descartada y bloqueada del directorio.`,
@@ -6451,8 +6602,14 @@ export function SuperadminDashboard({
           <div className="space-y-6">
             <ControlTowerLiveMap
               businesses={businesses}
-              couriers={couriers}
+              couriers={radarMergedCouriers}
               orders={orders}
+              radarMetaByCourierId={radarMetaByCourierId}
+              radarGeneratedAtColombia={radarGeneratedAtColombia}
+              isRefreshingRadar={isRefreshingRadar}
+              onRefreshRadar={() => {
+                void refreshAdminCourierRadar();
+              }}
               onUpdateCourierGps={onUpdateCourierGps}
               onInspectOrderTracker={onInspectOrderTracker}
               onInspectCourierHistory={(courierId) => {
@@ -6465,8 +6622,8 @@ export function SuperadminDashboard({
               }}
             />
 
-            <CourierGpsHistoryPanel
-              couriers={couriers}
+            <LazyCourierGpsHistoryPanel
+              couriers={radarMergedCouriers}
               initialCourierId={historyCourierId}
               onNotify={notify}
             />
@@ -6655,6 +6812,10 @@ export function SuperadminDashboard({
           )}
 
         {/* MÓDULO SISTEMA -> CUMPLIMIENTO LEGAL (SOLO LECTURA SQLITE: PQRS Y HABEAS DATA) */}
+        {activeTab === 'contexto_coco' && (
+          <CocoContextAdminTab onNotify={notify} />
+        )}
+
         {activeTab === 'cumplimiento_legal' && <ComplianceReadOnlyTab />}
         </div>
       </div>
@@ -6887,6 +7048,40 @@ export function SuperadminDashboard({
                         <span>Enviar clave por WhatsApp</span>
                       </a>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void copyBusinessDirectUrl(editingBiz).then((res) => {
+                          notify(
+                            res.ok
+                              ? `Enlace directo (?comercio=${editingBiz.id}) copiado al portapapeles.`
+                              : `Enlace directo: ${res.url}`,
+                          );
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#1D3557]"
+                    >
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copiar enlace ficha</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void downloadBusinessQrPng({
+                          id: editingBiz.id,
+                          nombre: editNombre || editingBiz.nombre,
+                          sector: editSector || editingBiz.sector,
+                        }).then(() => {
+                          notify(
+                            `QR PNG descargado para "${editNombre || editingBiz.nombre}".`,
+                          );
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#143326] text-white font-semibold"
+                    >
+                      <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Descargar QR PNG</span>
+                    </button>
                   </div>
                 </div>
               );
@@ -7141,10 +7336,22 @@ export function SuperadminDashboard({
                         ) {
                           return;
                         }
-                        navigator.geolocation.getCurrentPosition((pos) => {
-                          setEditLat(pos.coords.latitude.toFixed(6));
-                          setEditLng(pos.coords.longitude.toFixed(6));
-                        });
+                        navigator.geolocation.getCurrentPosition(
+                          (pos) => {
+                            setEditLat(pos.coords.latitude.toFixed(6));
+                            setEditLng(pos.coords.longitude.toFixed(6));
+                          },
+                          () => {
+                            notify(
+                              'No se pudo obtener GPS (señal débil o permiso denegado). Puedes mover el pin manualmente.',
+                            );
+                          },
+                          {
+                            enableHighAccuracy: true,
+                            timeout: 6500,
+                            maximumAge: 45000,
+                          },
+                        );
                       }}
                       className="px-2.5 py-1 rounded bg-[#1B4332] hover:bg-[#143325] text-white text-[11px] font-semibold"
                     >
@@ -7178,19 +7385,20 @@ export function SuperadminDashboard({
                     />
                   </div>
                 </div>
-                <CheckoutLocationMap
-                  lat={
-                    Number.isFinite(Number(editLat))
-                      ? Number(editLat)
-                      : CISNEROS_CENTER_COORDS.lat
-                  }
-                  lng={
-                    Number.isFinite(Number(editLng))
-                      ? Number(editLng)
-                      : CISNEROS_CENTER_COORDS.lng
-                  }
+                <LazyCheckoutLocationMap
+                  lat={parseCoordinateDraftInput(
+                    editLat,
+                    CISNEROS_CENTER_COORDS.lat,
+                    'lat',
+                  )}
+                  lng={parseCoordinateDraftInput(
+                    editLng,
+                    CISNEROS_CENTER_COORDS.lng,
+                    'lng',
+                  )}
                   allowSatellite
                   popupTitle={editingBiz.nombre}
+                  zoneLabel="Cisneros"
                   onChangeCoords={(nextLat, nextLng) => {
                     setEditLat(nextLat.toFixed(6));
                     setEditLng(nextLng.toFixed(6));

@@ -105,6 +105,8 @@ export function WalletTabPanel({
   const [billingError, setBillingError] = useState<string | null>(null);
   const [payoutFeedback, setPayoutFeedback] = useState<string | null>(null);
   const [payoutError, setPayoutError] = useState<string | null>(null);
+  const [submittingPayout, setSubmittingPayout] = useState(false);
+  const [submittingCross, setSubmittingCross] = useState(false);
   const lastBizIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -197,6 +199,7 @@ export function WalletTabPanel({
   };
 
   const handleTransferClick = async () => {
+    if (submittingPayout) return;
     setPayoutError(null);
     setPayoutFeedback(null);
 
@@ -211,16 +214,21 @@ export function WalletTabPanel({
       return;
     }
 
-    const res = await onRequestBankTransfer(business.id, availableBalance);
-    if (res && res.ok === false) {
-      setPayoutError(
-        res.error || 'No se pudo registrar el corte de ventas en SQLite.',
+    setSubmittingPayout(true);
+    try {
+      const res = await onRequestBankTransfer(business.id, availableBalance);
+      if (res && res.ok === false) {
+        setPayoutError(
+          res.error || 'No se pudo registrar el corte de ventas en SQLite.',
+        );
+        return;
+      }
+      setPayoutFeedback(
+        `Transferencia por ${formatCop(availableBalance)} registrada en SQLite hacia ${business.receiverAccount.bank} (${maskSensitiveValue(business.receiverAccount.accountNumber)}).`,
       );
-      return;
+    } finally {
+      setSubmittingPayout(false);
     }
-    setPayoutFeedback(
-      `Transferencia por ${formatCop(availableBalance)} registrada en SQLite hacia ${business.receiverAccount.bank} (${maskSensitiveValue(business.receiverAccount.accountNumber)}).`,
-    );
   };
 
   const planCost = PLAN_MONTHLY_PRICE_COP[business.plan];
@@ -228,6 +236,7 @@ export function WalletTabPanel({
     business.plan.charAt(0).toUpperCase() + business.plan.slice(1);
 
   const handleCrossOffsetClick = async () => {
+    if (submittingCross) return;
     setPayoutError(null);
     setPayoutFeedback(null);
     if (planCost <= 0) {
@@ -240,20 +249,25 @@ export function WalletTabPanel({
       );
       return;
     }
-    const res = await onCrossMembershipFromBalance(
-      business.id,
-      planCost,
-      planNameLabel,
-    );
-    if (res && res.ok === false) {
-      setPayoutError(
-        res.error || 'No se pudo registrar el cruce de membresía en SQLite.',
+    setSubmittingCross(true);
+    try {
+      const res = await onCrossMembershipFromBalance(
+        business.id,
+        planCost,
+        planNameLabel,
       );
-      return;
+      if (res && res.ok === false) {
+        setPayoutError(
+          res.error || 'No se pudo registrar el cruce de membresía en SQLite.',
+        );
+        return;
+      }
+      setPayoutFeedback(
+        `Cruce aplicado y guardado en SQLite: ${formatCop(planCost)} descontados de tu saldo para cubrir Plan ${planNameLabel}.`,
+      );
+    } finally {
+      setSubmittingCross(false);
     }
-    setPayoutFeedback(
-      `Cruce aplicado y guardado en SQLite: ${formatCop(planCost)} descontados de tu saldo para cubrir Plan ${planNameLabel}.`,
-    );
   };
 
   return (
@@ -273,11 +287,16 @@ export function WalletTabPanel({
           </div>
           <button
             type="button"
+            disabled={submittingPayout}
             onClick={handleTransferClick}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-sm font-semibold transition-colors whitespace-nowrap min-h-[44px]"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors whitespace-nowrap min-h-[44px]"
           >
             <ArrowDownToLine className="w-4 h-4" aria-hidden="true" />
-            <span>Registrar corte de ventas</span>
+            <span>
+              {submittingPayout
+                ? 'Registrando corte...'
+                : 'Registrar corte de ventas'}
+            </span>
           </button>
         </div>
 
@@ -613,10 +632,13 @@ export function WalletTabPanel({
             {planCost > 0 && (
               <button
                 type="button"
+                disabled={submittingCross}
                 onClick={handleCrossOffsetClick}
-                className="px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-xs sm:text-sm font-semibold text-[#1B4332] min-h-[44px]"
+                className="px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed border border-slate-300 text-xs sm:text-sm font-semibold text-[#1B4332] min-h-[44px]"
               >
-                Cruzar Plan {planNameLabel} ({formatCop(planCost)}) ahora
+                {submittingCross
+                  ? 'Aplicando cruce...'
+                  : `Cruzar Plan ${planNameLabel} (${formatCop(planCost)}) ahora`}
               </button>
             )}
           </div>

@@ -23,7 +23,14 @@ import {
   LocateFixed,
   MapPin,
   Calendar,
+  Copy,
+  QrCode,
 } from 'lucide-react';
+import {
+  copyBusinessDirectUrl,
+  downloadBusinessQrPng,
+} from '../utils/businessShareQr';
+import { compressImageUnder500Kb } from '../services/repositories/mediaService';
 import {
   ATENNTO_WHATSAPP,
   DIRECTORY_TAGS,
@@ -206,6 +213,8 @@ export function MerchantDashboard({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [fichaError, setFichaError] = useState<string | null>(null);
   const [savingFicha, setSavingFicha] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [downloadingQr, setDownloadingQr] = useState(false);
 
   // Add another business modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -252,8 +261,35 @@ export function MerchantDashboard({
       setFichaError(null);
       setPlanFeedback(null);
       setPlanError(null);
+      setShareFeedback(null);
     }
   }, [selectedBusiness]);
+
+  const handleCopyDirectLink = async () => {
+    if (!selectedBusiness) return;
+    const result = await copyBusinessDirectUrl(selectedBusiness);
+    setShareFeedback(
+      result.ok
+        ? 'Enlace directo (?comercio=) copiado al portapapeles.'
+        : `Copia manual del enlace: ${result.url}`,
+    );
+    window.setTimeout(() => setShareFeedback(null), 3200);
+  };
+
+  const handleDownloadBusinessQr = async () => {
+    if (!selectedBusiness || downloadingQr) return;
+    setDownloadingQr(true);
+    try {
+      await downloadBusinessQrPng(selectedBusiness);
+      setShareFeedback('Código QR PNG listo para imprimir o compartir.');
+      window.setTimeout(() => setShareFeedback(null), 3200);
+    } catch {
+      setShareFeedback('No se pudo generar el QR en este dispositivo.');
+      window.setTimeout(() => setShareFeedback(null), 3200);
+    } finally {
+      setDownloadingQr(false);
+    }
+  };
 
   const handleCaptureMerchantGps = () => {
     setGpsStatus(null);
@@ -268,9 +304,9 @@ export function MerchantDashboard({
         setGpsStatus('Coordenadas GPS del local capturadas. Recuerda guardar cambios.');
       },
       () => {
-        setGpsStatus('No se pudo obtener ubicación. Verifica permisos o edita los campos.');
+        setGpsStatus('No se pudo obtener ubicación (señal débil o permiso denegado). Puedes editar los campos manualmente.');
       },
-      { enableHighAccuracy: true, timeout: 10000 },
+      { enableHighAccuracy: true, timeout: 6500, maximumAge: 45000 },
     );
   };
 
@@ -472,14 +508,37 @@ export function MerchantDashboard({
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               {selectedBusiness && (
-                <button
-                  type="button"
-                  onClick={() => onPreviewBusiness(selectedBusiness)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-medium text-[#1D3557] transition-colors min-h-[40px]"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Ver ficha pública</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onPreviewBusiness(selectedBusiness)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-medium text-[#1D3557] transition-colors min-h-[40px]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ver ficha pública</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCopyDirectLink();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-medium text-[#1D3557] transition-colors min-h-[40px]"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copiar enlace</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleDownloadBusinessQr();
+                    }}
+                    disabled={downloadingQr}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B4332] hover:bg-[#143326] disabled:opacity-60 text-white text-xs sm:text-sm font-medium transition-colors min-h-[40px]"
+                  >
+                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{downloadingQr ? 'Generando QR…' : 'Descargar QR PNG'}</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -491,6 +550,13 @@ export function MerchantDashboard({
               </button>
             </div>
           </div>
+
+          {shareFeedback && (
+            <div className="px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-[#1B4332] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{shareFeedback}</span>
+            </div>
+          )}
 
           {selectedBusiness && (
             <MerchantKybSeal business={selectedBusiness} variant="banner" />
@@ -822,16 +888,21 @@ export function MerchantDashboard({
                     type="file"
                     accept="image/*"
                     className="sr-only"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === 'string') {
-                          setFoto(reader.result);
-                        }
-                      };
-                      reader.readAsDataURL(file);
+                      try {
+                        const compressed = await compressImageUnder500Kb(file);
+                        setFoto(compressed.dataUrl);
+                      } catch {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setFoto(reader.result);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }
                     }}
                   />
                 </label>

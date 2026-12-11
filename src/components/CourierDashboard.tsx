@@ -63,7 +63,7 @@ import {
   type TransportModeId,
 } from '../data/directory';
 import { AtenntoLogo } from './AtenntoLogo';
-import { CourierRouteMap } from './LeafletMapViews';
+import { LazyCourierRouteMap } from './LazyLeafletMaps';
 import { PushNotificationBar } from './PushNotificationBar';
 import type { DashboardPushControls } from './MerchantDashboard';
 import { getOrderBreakdown } from '../utils/dispatchRouting';
@@ -192,7 +192,13 @@ interface CourierDashboardProps {
   onUpdateCourier: (updated: CourierRecord) => void;
   onUpdateCourierGps: (
     courierId: string,
-    coords: { lat: number; lng: number; accuracy?: number },
+    coords: {
+      lat: number;
+      lng: number;
+      accuracy?: number;
+      orderCode?: string;
+      stage?: string;
+    },
   ) => void;
   onAcceptMandado: (orderId: string) => void;
   onAdvanceRouteStage: (
@@ -204,7 +210,10 @@ interface CourierDashboardProps {
     | Promise<{ ok: boolean; error?: string; networkError?: boolean } | void>
     | { ok: boolean; error?: string; networkError?: boolean }
     | void;
-  onRequestCourierPayout: (courierId: string, amount: number) => void;
+  onRequestCourierPayout: (
+    courierId: string,
+    amount: number,
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
   onRechargeCourierCredit?: (courierId: string, amountCop: number) => void;
   onBackToPublic: () => void;
   onLogout: () => void;
@@ -277,6 +286,7 @@ export function CourierDashboard({
     null,
   );
   const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState(false);
+  const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
 
   // Formulario cuenta receptora del mandadero (titular y cédula bloqueados con identidad verificada)
   const [bank, setBank] = useState<CourierPayoutAccount['bank']>(
@@ -606,6 +616,47 @@ export function CourierDashboard({
     onAcceptMandado(order.id);
   };
 
+  // Auto-hidratar caché offline de rutas para todos los mandados activos (ej. tras recarga F5 o asignación desde Torre de Control)
+  useEffect(() => {
+    if (myActiveMandados.length === 0) return;
+    let latestCache = readOfflineRouteCache();
+    let changed = false;
+    for (const order of myActiveMandados) {
+      const store = businesses.find((b) => b.id === order.businessId);
+      const storeCoords = getBusinessCoordinates(store);
+      const deliveryCoords = getOrderDeliveryCoordinates(order);
+      const existing = latestCache[order.id];
+      const needsUpdate =
+        !existing ||
+        existing.deliveryLat !== deliveryCoords.lat ||
+        existing.deliveryLng !== deliveryCoords.lng ||
+        existing.storeLat !== storeCoords.lat ||
+        existing.storeLng !== storeCoords.lng;
+      if (needsUpdate) {
+        latestCache = saveOfflineRouteCacheEntry({
+          orderId: order.id,
+          orderCode: order.code,
+          cachedAt: Date.now(),
+          storeName: store?.nombre ?? 'Comercio Cisneros',
+          storeAddress: store?.direccion ?? 'Cisneros',
+          storeLat: storeCoords.lat,
+          storeLng: storeCoords.lng,
+          deliveryZone: order.deliveryZone || 'Casco urbano de Cisneros',
+          customerAddress: order.customerAddress,
+          shortReference: order.shortReference,
+          customerPhone: order.customerPhone,
+          deliveryLat: deliveryCoords.lat,
+          deliveryLng: deliveryCoords.lng,
+          packageTier: order.packageTier ?? 'mochila',
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      setOfflineCache(latestCache);
+    }
+  }, [myActiveMandados, businesses]);
+
   const enqueueOfflineDeliveryConfirmation = (
     orderId: string,
     deliveryPin?: string,
@@ -747,7 +798,7 @@ export function CourierDashboard({
     }
   };
 
-  const hasAcceptedOrEnRouteOrder = myActiveMandados.some(
+  const activeRouteOrder = myActiveMandados.find(
     (o) =>
       o.status === 'Aceptado' ||
       o.status === 'En Preparación' ||
@@ -756,13 +807,20 @@ export function CourierDashboard({
       o.courierRouteStage === 'Recogido en local' ||
       o.courierRouteStage === 'En camino',
   );
-  const shouldStreamGps =
-    courier.inService &&
-    isCourierOperational(courier) &&
-    hasAcceptedOrEnRouteOrder;
+  const hasAcceptedOrEnRouteOrder = Boolean(activeRouteOrder);
+  // Privacidad Ley 1581: solo transmitir GPS cuando el mandadero activa explícitamente "En servicio".
+  // Al desconectarse o cerrar sesión, clearWatch apaga inmediatamente el rastreo.
+  const shouldStreamGps = Boolean(
+    courier.inService && isCourierOperational(courier),
+  );
 
   const onUpdateCourierGpsRef = useRef(onUpdateCourierGps);
   onUpdateCourierGpsRef.current = onUpdateCourierGps;
+  const activeRouteMetaRef = useRef<{ orderCode?: string; stage?: string }>({});
+  activeRouteMetaRef.current = {
+    orderCode: activeRouteOrder?.code,
+    stage: activeRouteOrder?.courierRouteStage || activeRouteOrder?.status,
+  };
   const lastGpsDispatchRef = useRef<{
     lat: number;
     lng: number;
@@ -781,6 +839,13 @@ export function CourierDashboard({
       return;
     }
 
+    // Modo ahorro de batería y señal rural:
+    // - Con pedido en curso: 30s / ~45m con alta precisión (satelital).
+    // - Libre en servicio: 60s / ~100m con baja energía (red/torres).
+    const minIntervalMs = hasAcceptedOrEnRouteOrder ? 30_000 : 60_000;
+    const heartbeatIntervalMs = hasAcceptedOrEnRouteOrder ? 90_000 : 180_000;
+    const minDistanceDeg = hasAcceptedOrEnRouteOrder ? 0.0004 : 0.0009;
+
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
         setGpsError((prev) => (prev === null ? prev : null));
@@ -789,14 +854,13 @@ export function CourierDashboard({
         const now = Date.now();
         const prevFix = lastGpsDispatchRef.current;
 
-        // Evitar redibujar la pantalla en cada micro-oscilación del GPS:
-        // solo emitir si han pasado >= 5s y el desplazamiento supera ~12 metros
         if (prevFix) {
           const elapsed = now - prevFix.ts;
           const movedEnough =
-            Math.abs(nextLat - prevFix.lat) >= 0.00011 ||
-            Math.abs(nextLng - prevFix.lng) >= 0.00011;
-          if (elapsed < 5000 || !movedEnough) {
+            Math.abs(nextLat - prevFix.lat) >= minDistanceDeg ||
+            Math.abs(nextLng - prevFix.lng) >= minDistanceDeg;
+          const isHeartbeatDue = elapsed >= heartbeatIntervalMs;
+          if (elapsed < minIntervalMs || (!movedEnough && !isHeartbeatDue)) {
             return;
           }
         }
@@ -806,26 +870,28 @@ export function CourierDashboard({
           lat: nextLat,
           lng: nextLng,
           accuracy: Math.round(position.coords.accuracy),
+          orderCode: activeRouteMetaRef.current.orderCode,
+          stage: activeRouteMetaRef.current.stage,
         });
       },
       (err) => {
         const msg =
           err.code === 1
-            ? 'Permiso GPS denegado. Activa la ubicación en tu navegador para transmitir en vivo al cliente.'
-            : 'Buscando señal GPS satelital en la zona rural de Cisneros...';
+            ? 'Permiso GPS denegado. Activa la ubicación en tu navegador para operar en el radar.'
+            : 'Señal GPS débil en zona rural de Cisneros. Reintentando sin consumir batería extra...';
         setGpsError((prev) => (prev === msg ? prev : msg));
       },
       {
-        enableHighAccuracy: true,
-        maximumAge: 15000,
-        timeout: 10000,
+        enableHighAccuracy: hasAcceptedOrEnRouteOrder,
+        maximumAge: hasAcceptedOrEnRouteOrder ? 20_000 : 60_000,
+        timeout: 7_000,
       },
     );
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [shouldStreamGps, courier.id]);
+  }, [shouldStreamGps, hasAcceptedOrEnRouteOrder, courier.id]);
 
   // Saldos del mandadero
   const myCourierOrders = orders.filter((o) => o.courierId === courier.id);
@@ -1041,7 +1107,8 @@ export function CourierDashboard({
     );
   };
 
-  const handlePayoutClick = () => {
+  const handlePayoutClick = async () => {
+    if (isSubmittingPayout) return;
     setWalletNotice(null);
     if (isServiceBlocked) {
       setWalletNotice(
@@ -1061,10 +1128,21 @@ export function CourierDashboard({
       );
       return;
     }
-    onRequestCourierPayout(courier.id, availableToCashOut);
-    setWalletNotice(
-      `Corte registrado por ${formatCop(availableToCashOut)} hacia ${courier.payoutAccount.bank}.`,
-    );
+    setIsSubmittingPayout(true);
+    try {
+      const res = await onRequestCourierPayout(courier.id, availableToCashOut);
+      if (res && res.ok === false) {
+        setWalletNotice(
+          res.error || 'No se pudo registrar el corte de fletes en SQLite.',
+        );
+        return;
+      }
+      setWalletNotice(
+        `Corte registrado por ${formatCop(availableToCashOut)} hacia ${courier.payoutAccount.bank}.`,
+      );
+    } finally {
+      setIsSubmittingPayout(false);
+    }
   };
 
   const navItems: Array<{
@@ -1697,6 +1775,11 @@ export function CourierDashboard({
                                 <span>Waze</span>
                               </a>
                             </div>
+                            <p className="font-mono text-[10px] text-slate-500 tabular-nums">
+                              Pin entrega: {deliveryCoords.lat.toFixed(5)},{' '}
+                              {deliveryCoords.lng.toFixed(5)}
+                              {offlineCache[order.id] ? ' · Guardado offline' : ''}
+                            </p>
                           </div>
                         </div>
 
@@ -1748,7 +1831,7 @@ export function CourierDashboard({
                           </div>
 
                           {isMapOpen && (
-                            <CourierRouteMap
+                            <LazyCourierRouteMap
                               courierCoords={courierCoords}
                               courierEmoji={activeTransport.emoji}
                               courierName={courier.nombre}
@@ -2401,10 +2484,16 @@ export function CourierDashboard({
                 </p>
                 <button
                   type="button"
-                  disabled={isServiceBlocked || availableToCashOut <= 0}
+                  disabled={
+                    isServiceBlocked ||
+                    availableToCashOut <= 0 ||
+                    isSubmittingPayout
+                  }
                   onClick={handlePayoutClick}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[42px] ${
-                    isServiceBlocked || availableToCashOut <= 0
+                    isServiceBlocked ||
+                    availableToCashOut <= 0 ||
+                    isSubmittingPayout
                       ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
                       : 'bg-[#1B4332] hover:bg-[#2D6A4F] text-white'
                   }`}
@@ -2414,7 +2503,11 @@ export function CourierDashboard({
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
-                  <span>Registrar corte de fletes</span>
+                  <span>
+                    {isSubmittingPayout
+                      ? 'Registrando corte...'
+                      : 'Registrar corte de fletes'}
+                  </span>
                 </button>
                 {(isServiceBlocked || availableToCashOut <= 0) && (
                   <p className="text-[11px] text-slate-500">

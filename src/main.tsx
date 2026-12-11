@@ -1,10 +1,26 @@
 import { createRoot } from 'react-dom/client';
-import 'leaflet/dist/leaflet.css';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 import { isNativeCapacitorApp } from './utils/platformBridge';
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    try {
+      const storageKey = 'atennto_vite_preload_reload_ts';
+      const lastReloadTs = Number(window.sessionStorage.getItem(storageKey) || '0');
+      const now = Date.now();
+      if (!Number.isFinite(lastReloadTs) || now - lastReloadTs > 30_000) {
+        window.sessionStorage.setItem(storageKey, String(now));
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
+  });
+}
 
 if (typeof window !== 'undefined' && !isNativeCapacitorApp()) {
   registerSW({

@@ -99,13 +99,14 @@ export function CourierSecurityAuditPanel({
       : 'https://atennto.co/?acceso=mandadero';
 
   const buildCourierWhatsAppInviteUrl = (nombre: string, telefono?: string) => {
-    const cleanDigits = (telefono || '').replace(/\D/g, '');
-    const waDigits =
-      cleanDigits.length >= 10
-        ? cleanDigits.startsWith('57')
-          ? cleanDigits
-          : `57${cleanDigits}`
-        : '';
+    const cleanDigits = (telefono || '').replace(/\D/g, '').replace(/^0+/, '');
+    let waDigits = '';
+    if (cleanDigits.startsWith('57')) {
+      const local = cleanDigits.slice(2).replace(/^0+/, '');
+      if (local.length === 10) waDigits = `57${local}`;
+    } else if (cleanDigits.length === 10) {
+      waDigits = `57${cleanDigits}`;
+    }
     const msg = `Hola ${nombre}, tu perfil de Mandadero en la Red Aquí Fue (ATENNTO) ya está habilitado. Ingresa desde este enlace privado con tu correo y contraseña: ${privateCourierAccessUrl}`;
     return waDigits
       ? `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`

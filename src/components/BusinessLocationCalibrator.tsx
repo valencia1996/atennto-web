@@ -24,9 +24,10 @@ import {
   type OrderRecord,
 } from '../data/directory';
 import {
-  SuperadminBusinessesMap,
   isBusinessLocationCalibrated,
-} from './LeafletMapViews';
+  parseCoordinateDraftInput,
+} from '../utils/mapHelpers';
+import { LazySuperadminBusinessesMap } from './LazyLeafletMaps';
 
 interface BusinessLocationCalibratorProps {
   businesses: BusinessRecord[];
@@ -134,12 +135,21 @@ export function BusinessLocationCalibrator({
     activeOrderCountsByBusiness,
   ]);
 
-  const parsedLat = Number(draftLat);
-  const parsedLng = Number(draftLng);
-  const effectiveCoords = {
-    lat: Number.isFinite(parsedLat) ? parsedLat : CISNEROS_CENTER_COORDS.lat,
-    lng: Number.isFinite(parsedLng) ? parsedLng : CISNEROS_CENTER_COORDS.lng,
-  };
+  const effectiveCoords = useMemo(
+    () => ({
+      lat: parseCoordinateDraftInput(
+        draftLat,
+        CISNEROS_CENTER_COORDS.lat,
+        'lat',
+      ),
+      lng: parseCoordinateDraftInput(
+        draftLng,
+        CISNEROS_CENTER_COORDS.lng,
+        'lng',
+      ),
+    }),
+    [draftLat, draftLng],
+  );
 
   const handleUseCurrentGps = () => {
     setGpsStatus(null);
@@ -165,7 +175,7 @@ export function BusinessLocationCalibrator({
         );
         setLocatingGps(false);
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+      { enableHighAccuracy: true, timeout: 6500, maximumAge: 30000 },
     );
   };
 
@@ -454,7 +464,7 @@ export function BusinessLocationCalibrator({
               </span>
             </div>
 
-            <SuperadminBusinessesMap
+            <LazySuperadminBusinessesMap
               businesses={businesses}
               couriers={couriers}
               activeOrderCountsByBusiness={activeOrderCountsByBusiness}

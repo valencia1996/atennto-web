@@ -34,13 +34,25 @@ import {
   type CourierRecord,
 } from '../data/directory';
 import {
+  CISNEROS_NORDESTE_BOUNDS,
   ESRI_SATELLITE_URL,
-  MapResizeController,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
   OSM_STREETS_URL,
-  createMapPinIcon,
   getTransportMeta,
   type BaseMapLayerMode,
+} from '../utils/mapHelpers';
+import {
+  MapResizeController,
+  createMapPinIcon,
 } from './LiveOperationsMap';
+import {
+  MapSignalFallbackNotice,
+  ensureSafeLeafletDefaultIcon,
+  useTileResilience,
+} from './mapResilience';
+
+ensureSafeLeafletDefaultIcon();
 
 interface CourierGpsHistoryPanelProps {
   couriers: CourierRecord[];
@@ -90,6 +102,7 @@ function formatDurationSpan(ms: number): string {
 
 function formatGpsTimestampFull(ts: number): string {
   return new Date(ts).toLocaleString('es-CO', {
+    timeZone: 'America/Bogota',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -101,6 +114,7 @@ function formatGpsTimestampFull(ts: number): string {
 
 function formatGpsTimeShort(ts: number): string {
   return new Date(ts).toLocaleTimeString('es-CO', {
+    timeZone: 'America/Bogota',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -109,6 +123,7 @@ function formatGpsTimeShort(ts: number): string {
 
 function formatGpsDateShort(ts: number): string {
   return new Date(ts).toLocaleDateString('es-CO', {
+    timeZone: 'America/Bogota',
     day: '2-digit',
     month: 'short',
   });
@@ -190,6 +205,7 @@ export function CourierGpsHistoryPanel({
     toLocalDateIso(Date.now()),
   );
   const [mapLayer, setMapLayer] = useState<BaseMapLayerMode>('streets');
+  const tileResilience = useTileResilience(mapLayer);
   const [focusedPointId, setFocusedPointId] = useState<string | null>(null);
   const [fitTrigger, setFitTrigger] = useState(0);
 
@@ -709,9 +725,19 @@ export function CourierGpsHistoryPanel({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-8 space-y-2">
           <div className="relative isolate z-[1] rounded-xl overflow-hidden border border-slate-300 bg-slate-100 h-[440px]">
+            <MapSignalFallbackNotice
+              isOffline={tileResilience.isOffline}
+              tilesDegraded={tileResilience.tilesDegraded}
+              zoneLabel="Cisneros"
+              onRetry={tileResilience.retryTiles}
+            />
             <MapContainer
               center={[CISNEROS_CENTER_COORDS.lat, CISNEROS_CENTER_COORDS.lng]}
               zoom={14}
+              minZoom={MAP_MIN_ZOOM}
+              maxZoom={MAP_MAX_ZOOM}
+              maxBounds={CISNEROS_NORDESTE_BOUNDS}
+              maxBoundsViscosity={0.85}
               scrollWheelZoom
               className="w-full h-full z-0"
             >
@@ -723,6 +749,7 @@ export function CourierGpsHistoryPanel({
               />
 
               <TileLayer
+                key={`${mapLayer}-${tileResilience.tileRetryKey}`}
                 url={
                   mapLayer === 'satellite'
                     ? ESRI_SATELLITE_URL
@@ -733,6 +760,14 @@ export function CourierGpsHistoryPanel({
                     ? 'Tiles &copy; Esri &mdash; World Imagery'
                     : '&copy; OpenStreetMap contributors'
                 }
+                maxZoom={MAP_MAX_ZOOM}
+                keepBuffer={1}
+                updateWhenIdle
+                updateWhenZooming={false}
+                eventHandlers={{
+                  load: tileResilience.handleTileLoad,
+                  tileerror: tileResilience.handleTileError,
+                }}
               />
 
               {/* Polilínea cronológica de la ruta según gpsUpdatedAt */}

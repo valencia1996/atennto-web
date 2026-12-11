@@ -1816,7 +1816,7 @@ export function ErpTabPanel({
 const ADVISOR_STARTERS = [
   '¿Cómo mejorar mis ventas este puente festivo en Cisneros?',
   'Revisa mi inventario actual y dime qué debo reponer primero',
-  'Dame 3 ideas de promociones para atraer turistas de los marranos',
+  'Dame 3 ideas de promociones para atraer más clientes esta semana',
 ];
 
 export function CocoAdvisorTabPanel({
@@ -1835,7 +1835,7 @@ export function CocoAdvisorTabPanel({
     id: 'advisor-welcome',
     role: 'model',
     mood: 'amable',
-    text: `¡Qué más, pues! Soy COCO Asesor. Tengo a la vista los datos de "${business.nombre}" (${business.sector}): tus ${business.catalog?.length ?? 0} ítems de catálogo, tus pedidos y tu inventario. ¿En qué estrategia trabajamos hoy?`,
+    text: `¡Hola! Soy Cocoliso, tu guía asesor en ATENNTO. Tengo a la vista los datos de "${business.nombre}" (${business.sector}): tus ${business.catalog?.length ?? 0} ítems de catálogo, tus pedidos y tu inventario. ¿En qué estrategia trabajamos hoy?`,
   });
 
   const [messages, setMessages] = useState<
@@ -1878,6 +1878,27 @@ export function CocoAdvisorTabPanel({
     setLoading(true);
 
     try {
+      const compactCatalog = (business.catalog ?? []).slice(0, 25).map((item) => ({
+        nombre: item.nombre,
+        precio: item.precio,
+        escala: item.escala,
+        offerType: item.offerType || 'PRODUCTO_FISICO',
+        durationMinutes: item.durationMinutes,
+        serviceModalities: item.serviceModalities,
+        descripcion:
+          typeof item.descripcion === 'string'
+            ? item.descripcion.slice(0, 140)
+            : '',
+      }));
+      const compactOrders = orders.slice(0, 15).map((o) => ({
+        codigo: o.code,
+        estado: o.status,
+        totalCop: o.totalAmount,
+        metodoPago: o.paymentMethod,
+        articulo: o.itemName,
+        cantidad: o.quantity,
+        fecha: o.createdAt,
+      }));
       const parsed = await apiAskCocoAdvisor({
         message: trimmed,
         history: historyPayload,
@@ -1886,13 +1907,29 @@ export function CocoAdvisorTabPanel({
           sector: business.sector,
           plan: business.plan,
           direccion: business.direccion,
-          catalogo: business.catalog,
-          pedidosRecientes: orders,
-          erp: business.erp,
+          horario: business.horario,
+          bookingConfig: business.bookingConfig
+            ? {
+                enabled: business.bookingConfig.enabled,
+                allowEnLocal: business.bookingConfig.allowEnLocal,
+                allowADomicilio: business.bookingConfig.allowADomicilio,
+              }
+            : undefined,
+          catalogo: compactCatalog,
+          pedidosRecientes: compactOrders,
+          erp: business.erp
+            ? {
+                staffCount: business.erp.staff?.length ?? 0,
+                inventoryLowStock: (business.erp.inventory ?? [])
+                  .filter((inv) => inv.stock <= inv.minimo)
+                  .slice(0, 10),
+                accountingRecent: (business.erp.accounting ?? []).slice(0, 12),
+              }
+            : undefined,
         },
       });
       if (!parsed.ok || !parsed.reply) {
-        throw new Error(parsed.error || 'No se pudo consultar a COCO Asesor.');
+        throw new Error(parsed.error || 'No se pudo consultar a Cocoliso Asesor.');
       }
 
       const resolvedMood = normalizeCocoMood(parsed.mood);
@@ -1908,7 +1945,7 @@ export function CocoAdvisorTabPanel({
       ]);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Error consultando a COCO Asesor.',
+        err instanceof Error ? err.message : 'Error consultando a Cocoliso Asesor.',
       );
     } finally {
       setLoading(false);
@@ -1929,10 +1966,10 @@ export function CocoAdvisorTabPanel({
           </div>
           <div className="min-w-0">
             <p className="text-xs font-semibold text-sky-200 truncate">
-              Consultor Privado Plan Padrino · {activeAvatar.label}
+              Tu guía en ATENNTO · Consultor Plan Padrino
             </p>
             <h2 className="font-display text-base sm:text-lg font-bold truncate">
-              COCO Asesor — Estrategia para {business.nombre}
+              Cocoliso Asesor — Estrategia para {business.nombre}
             </h2>
           </div>
         </div>
@@ -1944,7 +1981,7 @@ export function CocoAdvisorTabPanel({
             setLastMood('amable');
           }}
           title="Reiniciar asesoría"
-          aria-label="Reiniciar conversación con COCO Asesor"
+          aria-label="Reiniciar conversación con Cocoliso Asesor"
           className="p-2 rounded-lg text-sky-100 hover:text-white hover:bg-white/10 transition-colors shrink-0"
         >
           <RotateCcw className="w-4 h-4" aria-hidden="true" />
@@ -2021,7 +2058,7 @@ export function CocoAdvisorTabPanel({
               />
             </div>
             <p className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-500">
-              COCO Asesor está escuchando y analizando los indicadores de tu negocio...
+              Cocoliso Asesor está analizando los indicadores de tu negocio...
             </p>
           </div>
         )}

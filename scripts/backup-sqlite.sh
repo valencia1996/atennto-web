@@ -38,7 +38,10 @@ fi
 mv "$TMP_FILE" "$BACKUP_FILE"
 chmod 600 "$BACKUP_FILE"
 
+# Compactar y truncar el archivo -wal en vivo tras el respaldo verificado para evitar crecimiento indefinido en disco
+sqlite3 "$DB_PATH" ".timeout 10000" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || true
+
 # Limpieza de respaldos antiguos según política de retención
 find "$BACKUP_DIR" -maxdepth 1 -type f -name "atennto_*.db" -mtime "+${RETENTION_DAYS}" -delete
 
-echo "[ATENNTO BACKUP] OK: ${BACKUP_FILE} verificado (PRAGMA quick_check = ok)."
+echo "[ATENNTO BACKUP] OK: ${BACKUP_FILE} verificado (PRAGMA quick_check = ok) y WAL truncado."

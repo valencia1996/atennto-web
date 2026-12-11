@@ -62,7 +62,7 @@ export function getColombiaTodayIso(): string {
     });
     return formatter.format(new Date());
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   }
 }
 
@@ -77,8 +77,8 @@ export function getColombiaCurrentMinutes(): number {
     const parts = formatter.format(new Date());
     return parseTimeToMinutes(parts);
   } catch {
-    const now = new Date();
-    return now.getHours() * 60 + now.getMinutes();
+    const co = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    return co.getUTCHours() * 60 + co.getUTCMinutes();
   }
 }
 
@@ -280,11 +280,22 @@ export function getAvailableSlotsForDate({
 }
 
 export function normalizeColombiaWhatsApp(phone: string): string {
-  const digits = (phone || '').replace(/\D/g, '');
+  const digits = (phone || '').replace(/\D/g, '').replace(/^0+/, '');
   if (!digits) return '';
-  if (digits.startsWith('57') && digits.length >= 12) return digits;
-  if (digits.length === 10 && digits.startsWith('3')) return `57${digits}`;
-  return digits;
+  if (digits.startsWith('57')) {
+    const rest = digits.slice(2).replace(/^0+/, '');
+    if (rest.length === 10 && (rest.startsWith('3') || rest.startsWith('60'))) {
+      return `57${rest}`;
+    }
+    if (digits.length === 12) return digits;
+  }
+  if (digits.length === 10 && (digits.startsWith('3') || digits.startsWith('60'))) {
+    return `57${digits}`;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return digits.startsWith('57') ? digits : `57${digits.slice(-10)}`;
+  }
+  return '';
 }
 
 export function buildAppointmentWhatsAppMessage(appointment: AppointmentRecord): string {
@@ -310,6 +321,16 @@ export function buildAppointmentWhatsAppMessage(appointment: AppointmentRecord):
     }
     if (appointment.clientReference) {
       lines.push(`🧭 *Referencia:* ${appointment.clientReference}`);
+    }
+    if (
+      typeof appointment.clientLat === 'number' &&
+      Number.isFinite(appointment.clientLat) &&
+      typeof appointment.clientLng === 'number' &&
+      Number.isFinite(appointment.clientLng)
+    ) {
+      lines.push(
+        `📍 *Pin GPS:* https://www.google.com/maps/search/?api=1&query=${appointment.clientLat.toFixed(6)},${appointment.clientLng.toFixed(6)}`
+      );
     }
     if (appointment.travelExtraCop > 0) {
       lines.push(`🚗 *Recargo traslado:* $${appointment.travelExtraCop.toLocaleString('es-CO')} COP`);

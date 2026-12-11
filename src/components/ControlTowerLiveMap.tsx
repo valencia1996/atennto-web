@@ -6,6 +6,7 @@ import {
   Layers,
   Navigation,
   Radio,
+  RefreshCw,
   RotateCcw,
   Route,
   Store,
@@ -21,18 +22,29 @@ import {
   type CourierRecord,
   type OrderRecord,
 } from '../data/directory';
+import type { ServerCourierRadarStatus } from '../utils/apiClient';
 import {
-  LiveOperationsMap,
   getCourierEffectiveCoords,
   getTransportMeta,
   type BaseMapLayerMode,
   type LiveOrderRouteItem,
-} from './LiveOperationsMap';
+} from '../utils/mapHelpers';
+import { LazyLiveOperationsMap } from './LazyLeafletMaps';
+
+export interface RadarCourierMeta {
+  radarStatus: ServerCourierRadarStatus;
+  minutesSinceReport: number | null;
+  lastReportedColombia: string | null;
+}
 
 interface ControlTowerLiveMapProps {
   businesses: BusinessRecord[];
   couriers: CourierRecord[];
   orders: OrderRecord[];
+  radarMetaByCourierId?: Record<string, RadarCourierMeta>;
+  radarGeneratedAtColombia?: string | null;
+  isRefreshingRadar?: boolean;
+  onRefreshRadar?: () => void;
   onUpdateCourierGps?: (
     courierId: string,
     coords: { lat: number; lng: number; accuracy?: number },
@@ -47,6 +59,10 @@ export function ControlTowerLiveMap({
   businesses,
   couriers,
   orders,
+  radarMetaByCourierId,
+  radarGeneratedAtColombia,
+  isRefreshingRadar,
+  onRefreshRadar,
   onInspectOrderTracker,
   onInspectCourierHistory,
 }: ControlTowerLiveMapProps) {
@@ -132,6 +148,14 @@ export function ControlTowerLiveMap({
             <span className="font-mono tabular-nums">
               {activeRoutes.length} ruta(s) activa(s)
             </span>
+            {radarGeneratedAtColombia && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-slate-500">
+                  Radar: {radarGeneratedAtColombia} (COL)
+                </span>
+              </>
+            )}
           </div>
           <h2 className="font-display text-lg sm:text-xl font-bold text-[#1D3557]">
             Torre de Control GPS en Tiempo Real
@@ -214,6 +238,21 @@ export function ControlTowerLiveMap({
             <span>Comercios</span>
           </button>
 
+          {onRefreshRadar && (
+            <button
+              type="button"
+              onClick={onRefreshRadar}
+              disabled={isRefreshingRadar}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#1D3557] whitespace-nowrap min-h-[38px]"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshingRadar ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isRefreshingRadar ? 'Actualizando...' : 'Actualizar radar'}</span>
+            </button>
+          )}
+
           {(selectedOrderId || selectedCourierId) && (
             <button
               type="button"
@@ -230,7 +269,7 @@ export function ControlTowerLiveMap({
       {/* Cuerpo principal: Mapa (8 cols) + Panel lateral operativo (4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-8 flex flex-col gap-3">
-          <LiveOperationsMap
+          <LazyLiveOperationsMap
             mode="control_tower"
             routes={activeRoutes}
             couriers={couriers}
@@ -415,8 +454,53 @@ export function ControlTowerLiveMap({
                 </div>
               ) : (
                 couriers.map((courier, idx) => {
-                  const isOnline =
+                  const isInService =
                     courier.inService && isCourierOperational(courier);
+                  const radarMeta = radarMetaByCourierId?.[courier.id];
+                  const fallbackMinutes =
+                    typeof courier.gpsUpdatedAt === 'number'
+                      ? Math.max(0, Math.floor((Date.now() - courier.gpsUpdatedAt) / 60000))
+                      : null;
+                  const radarStatus: ServerCourierRadarStatus = radarMeta
+                    ? radarMeta.radarStatus
+                    : !isInService
+                      ? 'desconectado'
+                      : fallbackMinutes !== null && fallbackMinutes <= 5
+                        ? 'en_linea'
+                        : 'sin_senal_reciente';
+                  const minutesSince =
+                    radarMeta?.minutesSinceReport ?? fallbackMinutes;
+                  const statusLabel =
+                    radarStatus === 'en_linea'
+                      ? 'En línea'
+                      : radarStatus === 'sin_senal_reciente'
+                        ? 'Sin señal reciente'
+                        : 'Desconectado';
+                  const statusColorClass =
+                    radarStatus === 'en_linea'
+                      ? 'text-[#1B4332]'
+                      : radarStatus === 'sin_senal_reciente'
+                        ? 'text-amber-700'
+                        : 'text-slate-500';
+                  const elapsedLabel =
+                    minutesSince === null
+                      ? 'Sin reporte GPS'
+                      : minutesSince === 0
+                        ? 'Ahora mismo'
+                        : `Hace ${minutesSince} min`;
+                  const colombiaTimeLabel =
+                    radarMeta?.lastReportedColombia ||
+                    (typeof courier.gpsUpdatedAt === 'number'
+                      ? new Date(courier.gpsUpdatedAt).toLocaleTimeString(
+                          'es-CO',
+                          {
+                            timeZone: 'America/Bogota',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          },
+                        )
+                      : null);
+
                   const transport = getTransportMeta(courier.transportMode);
                   const pos = getCourierEffectiveCoords(courier, idx);
                   const selected = selectedCourierId === courier.id;
@@ -441,11 +525,9 @@ export function ControlTowerLiveMap({
                             {transport.emoji} {courier.nombre}
                           </span>
                           <span
-                            className={`text-[11px] font-semibold shrink-0 ${
-                              isOnline ? 'text-[#1B4332]' : 'text-slate-500'
-                            }`}
+                            className={`text-[11px] font-semibold shrink-0 ${statusColorClass}`}
                           >
-                            {isOnline ? 'En servicio' : 'Fuera de servicio'}
+                            {statusLabel}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 truncate">
@@ -459,7 +541,11 @@ export function ControlTowerLiveMap({
                           <span className="inline-flex items-center gap-1">
                             <Radio
                               className={`w-3 h-3 ${
-                                isOnline ? 'text-[#1B4332]' : 'text-slate-400'
+                                radarStatus === 'en_linea'
+                                  ? 'text-[#1B4332]'
+                                  : radarStatus === 'sin_senal_reciente'
+                                    ? 'text-amber-600'
+                                    : 'text-slate-400'
                               }`}
                               aria-hidden="true"
                             />
@@ -467,16 +553,9 @@ export function ControlTowerLiveMap({
                               {pos.lat.toFixed(4)}, {pos.lng.toFixed(4)}
                             </span>
                           </span>
-                          <span>
-                            {courier.gpsUpdatedAt
-                              ? new Date(
-                                  courier.gpsUpdatedAt,
-                                ).toLocaleTimeString('es-CO', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                  second: '2-digit',
-                                })
-                              : 'GPS base'}
+                          <span className="truncate">
+                            {elapsedLabel}
+                            {colombiaTimeLabel ? ` · ${colombiaTimeLabel}` : ''}
                           </span>
                         </div>
                       </button>

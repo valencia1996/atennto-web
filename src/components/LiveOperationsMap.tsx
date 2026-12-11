@@ -13,7 +13,6 @@ import {
 } from 'react-leaflet';
 import {
   CISNEROS_CENTER_COORDS,
-  TRANSPORT_MODES,
   estimateDeliveryEta,
   estimateRoadDistanceKm,
   getBusinessCoordinates,
@@ -22,22 +21,34 @@ import {
   type BusinessRecord,
   type CourierRecord,
   type OrderRecord,
-  type TransportModeId,
 } from '../data/directory';
+import {
+  CISNEROS_NORDESTE_BOUNDS,
+  ESRI_SATELLITE_URL,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
+  OSM_STREETS_URL,
+  getCourierEffectiveCoords,
+  getTransportMeta,
+  type BaseMapLayerMode,
+  type LiveOrderRouteItem,
+} from '../utils/mapHelpers';
+import {
+  MapSignalFallbackNotice,
+  ensureSafeLeafletDefaultIcon,
+  useTileResilience,
+} from './mapResilience';
 
-export type BaseMapLayerMode = 'streets' | 'satellite';
+ensureSafeLeafletDefaultIcon();
 
-export const OSM_STREETS_URL =
-  'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-export const ESRI_SATELLITE_URL =
-  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-
-export function getTransportMeta(mode?: TransportModeId) {
-  return (
-    TRANSPORT_MODES.find((m) => m.id === mode) ??
-    TRANSPORT_MODES.find((m) => m.id === 'moto')!
-  );
-}
+export {
+  ESRI_SATELLITE_URL,
+  OSM_STREETS_URL,
+  getCourierEffectiveCoords,
+  getTransportMeta,
+  type BaseMapLayerMode,
+  type LiveOrderRouteItem,
+};
 
 const PIN_ICON_CACHE = new Map<string, L.DivIcon>();
 
@@ -120,29 +131,9 @@ export function buildCurvedRoutePositions(
   return pts;
 }
 
-export function getCourierEffectiveCoords(
-  courier: CourierRecord,
-  fallbackIndex = 0,
-): { lat: number; lng: number } {
-  if (
-    typeof courier.lat === 'number' &&
-    Number.isFinite(courier.lat) &&
-    typeof courier.lng === 'number' &&
-    Number.isFinite(courier.lng)
-  ) {
-    return { lat: courier.lat, lng: courier.lng };
-  }
-  const latOffset = ((fallbackIndex % 5) - 2) * 0.0011;
-  const lngOffset = (fallbackIndex % 2 === 0 ? 1 : -1) * 0.0012;
-  return {
-    lat: Number((CISNEROS_CENTER_COORDS.lat + latOffset).toFixed(6)),
-    lng: Number((CISNEROS_CENTER_COORDS.lng + lngOffset).toFixed(6)),
-  };
-}
-
 /**
- * Mantiene los tiles de Leaflet sincronizados sin bucles de resize:
- * solo invalida el tamaño cuando cambian realmente el ancho o alto del contenedor.
+ * Mantiene los tiles de Leaflet sincronizados dentro de modales, drawers y pestañas:
+ * ejecuta invalidateSize escalonado y seguro tras transiciones CSS y al cambiar tamaño/orientación.
  */
 export function MapResizeController() {
   const map = useMap();
@@ -151,15 +142,34 @@ export function MapResizeController() {
   useEffect(() => {
     const container = map.getContainer();
     let debounceTimer: number | null = null;
+    let active = true;
 
-    const initialTimer = window.setTimeout(() => {
+    const safeInvalidate = () => {
+      if (!active || !container || !container.isConnected) return;
       const rect = container.getBoundingClientRect();
-      lastSizeRef.current = {
-        w: Math.round(rect.width),
-        h: Math.round(rect.height),
-      };
-      map.invalidateSize({ pan: false });
-    }, 180);
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w <= 0 || h <= 0) return;
+      lastSizeRef.current = { w, h };
+      try {
+        map.invalidateSize({ pan: false });
+      } catch {
+        // Ignorar si el mapa se está desmontando durante cierre rápido del modal
+      }
+    };
+
+    const t1 = window.setTimeout(safeInvalidate, 120);
+    const t2 = window.setTimeout(safeInvalidate, 320);
+    const t3 = window.setTimeout(safeInvalidate, 620);
+
+    const handleVisibilityOrOrient = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(safeInvalidate, 160);
+    };
+
+    window.addEventListener('orientationchange', handleVisibilityOrOrient);
+    document.addEventListener('visibilitychange', handleVisibilityOrOrient);
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -179,18 +189,21 @@ export function MapResizeController() {
         if (debounceTimer !== null) {
           window.clearTimeout(debounceTimer);
         }
-        debounceTimer = window.setTimeout(() => {
-          map.invalidateSize({ pan: false });
-        }, 140);
+        debounceTimer = window.setTimeout(safeInvalidate, 140);
       });
       observer.observe(container);
     }
 
     return () => {
-      window.clearTimeout(initialTimer);
+      active = false;
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer);
       }
+      window.removeEventListener('orientationchange', handleVisibilityOrOrient);
+      document.removeEventListener('visibilitychange', handleVisibilityOrOrient);
       observer?.disconnect();
     };
   }, [map]);
@@ -243,21 +256,18 @@ export function MapClickController({
 }: {
   onClick: (lat: number, lng: number) => void;
 }) {
+  const onClickRef = useRef(onClick);
+  onClickRef.current = onClick;
+
   useMapEvents({
     click(e) {
-      onClick(
+      onClickRef.current(
         Number(e.latlng.lat.toFixed(6)),
         Number(e.latlng.lng.toFixed(6)),
       );
     },
   });
   return null;
-}
-
-export interface LiveOrderRouteItem {
-  order: OrderRecord;
-  business: BusinessRecord;
-  courier: CourierRecord | null;
 }
 
 export interface LiveOperationsMapProps {
@@ -295,6 +305,7 @@ export function LiveOperationsMap({
   onSelectCourier,
   ariaLabel = 'Mapa operativo Leaflet de rutas y mandaderos en Cisneros',
 }: LiveOperationsMapProps) {
+  const tileResilience = useTileResilience(mapLayer);
   const tileUrl =
     mapLayer === 'satellite' ? ESRI_SATELLITE_URL : OSM_STREETS_URL;
   const tileAttribution =
@@ -392,17 +403,34 @@ export function LiveOperationsMap({
       className={`${heightClassName} w-full rounded-xl overflow-hidden border border-slate-200 relative isolate z-[1] bg-slate-100`}
       aria-label={ariaLabel}
     >
+      <MapSignalFallbackNotice
+        isOffline={tileResilience.isOffline}
+        tilesDegraded={tileResilience.tilesDegraded}
+        zoneLabel="Cisneros"
+        onRetry={tileResilience.retryTiles}
+      />
       <MapContainer
         center={[CISNEROS_CENTER_COORDS.lat, CISNEROS_CENTER_COORDS.lng]}
         zoom={14}
+        minZoom={MAP_MIN_ZOOM}
+        maxZoom={MAP_MAX_ZOOM}
+        maxBounds={CISNEROS_NORDESTE_BOUNDS}
+        maxBoundsViscosity={0.85}
         scrollWheelZoom
         className="h-full w-full"
       >
         <TileLayer
-          key={mapLayer}
+          key={`${mapLayer}-${tileResilience.tileRetryKey}`}
           url={tileUrl}
           attribution={tileAttribution}
-          maxZoom={19}
+          maxZoom={MAP_MAX_ZOOM}
+          keepBuffer={1}
+          updateWhenIdle
+          updateWhenZooming={false}
+          eventHandlers={{
+            load: tileResilience.handleTileLoad,
+            tileerror: tileResilience.handleTileError,
+          }}
         />
 
         <MapResizeController />
