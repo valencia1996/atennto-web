@@ -44,6 +44,7 @@ import {
   type MerchantWompiOffer,
   type WompiPaymentRequest,
 } from '../utils/wompiGateway';
+import { sanitizeSafeExternalUrl } from '../utils/safeUrl';
 
 interface LocalVirtualViewProps {
   business: BusinessRecord;
@@ -684,14 +685,18 @@ export function LocalVirtualView({
           ? 'Aliado Verificado de Antioquia'
           : 'Vecino de Cisneros';
 
+  const safeSocialInstagram = sanitizeSafeExternalUrl(business.redes?.instagram);
+  const safeSocialFacebook = sanitizeSafeExternalUrl(business.redes?.facebook);
+  const safeSocialTiktok = sanitizeSafeExternalUrl(business.redes?.tiktok);
+  const safeSocialWeb = sanitizeSafeExternalUrl(business.redes?.web);
+
   const hasSocialLinks =
     !isVecino &&
-    business.redes &&
     Boolean(
-      business.redes.instagram ||
-        business.redes.facebook ||
-        business.redes.tiktok ||
-        business.redes.web,
+      safeSocialInstagram ||
+        safeSocialFacebook ||
+        safeSocialTiktok ||
+        safeSocialWeb,
     );
 
   return (
@@ -890,11 +895,11 @@ export function LocalVirtualView({
                   )}
                 </div>
 
-                {hasSocialLinks && business.redes && (
+                {hasSocialLinks && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {business.redes.instagram && (
+                    {safeSocialInstagram && (
                       <a
-                        href={business.redes.instagram}
+                        href={safeSocialInstagram}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8F9FA] border border-slate-200 text-xs font-semibold text-slate-700 hover:border-slate-400"
@@ -903,9 +908,9 @@ export function LocalVirtualView({
                         <span>Instagram</span>
                       </a>
                     )}
-                    {business.redes.facebook && (
+                    {safeSocialFacebook && (
                       <a
-                        href={business.redes.facebook}
+                        href={safeSocialFacebook}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8F9FA] border border-slate-200 text-xs font-semibold text-slate-700 hover:border-slate-400"
@@ -914,9 +919,9 @@ export function LocalVirtualView({
                         <span>Facebook</span>
                       </a>
                     )}
-                    {business.redes.tiktok && (
+                    {safeSocialTiktok && (
                       <a
-                        href={business.redes.tiktok}
+                        href={safeSocialTiktok}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8F9FA] border border-slate-200 text-xs font-semibold text-slate-700 hover:border-slate-400"
@@ -924,9 +929,9 @@ export function LocalVirtualView({
                         <span>TikTok</span>
                       </a>
                     )}
-                    {business.redes.web && (
+                    {safeSocialWeb && (
                       <a
-                        href={business.redes.web}
+                        href={safeSocialWeb}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8F9FA] border border-slate-200 text-xs font-semibold text-slate-700 hover:border-slate-400"

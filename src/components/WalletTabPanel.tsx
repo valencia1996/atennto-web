@@ -52,13 +52,20 @@ export function WalletTabPanel({
 }: WalletTabPanelProps) {
   // Saldo en Custodia / Retenido: pedidos activos en preparación o camino
   const escrowHeldBalance = orders
-    .filter((o) => o.escrowState === 'retenido')
+    .filter((o) => o.escrowState === 'retenido' && !o.cancelledByAdmin)
     .reduce((sum, o) => sum + o.totalAmount, 0);
 
-  // Saldo Disponible: pedidos entregados confirmados menos retiros y cruces de membresía
+  // Saldo Disponible en ATENNTO: únicamente ventas cobradas en línea vía Wompi (nunca efectivo)
+  // menos retiros bancarios y cruces de membresía registrados en SQLite
   const releasedGross = orders
-    .filter((o) => o.escrowState === 'liberado')
-    .reduce((sum, o) => sum + o.totalAmount, 0);
+    .filter(
+      (o) =>
+        !o.cancelledByAdmin &&
+        o.escrowState !== 'reembolsado' &&
+        o.paymentMethod === 'pasarela_wompi' &&
+        (o.wompiPaid || o.paidOnline),
+    )
+    .reduce((sum, o) => sum + (o.productsSubtotal ?? o.totalAmount), 0);
 
   const totalDeductions = transactions
     .filter(

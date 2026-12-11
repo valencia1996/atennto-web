@@ -29,9 +29,9 @@ export const BRAND_CONFIG = {
   domain: 'atennto.co',
   tagline:
     'Tecnología, software y directorio local de Cisneros y el Nordeste antioqueño.',
-  whatsapp: readEnvString('VITE_BRAND_WHATSAPP', '573222014658'),
-  email: readEnvString('VITE_BRAND_EMAIL', 'contacto@atennto.co'),
-  instagram: readEnvString('VITE_BRAND_INSTAGRAM', '@atennto_cisneros'),
+  whatsapp: readEnvString('VITE_BRAND_WHATSAPP', '573147321152'),
+  email: readEnvString('VITE_BRAND_EMAIL', 'admin@atennto.co'),
+  instagram: readEnvString('VITE_BRAND_INSTAGRAM', ''),
   address: readEnvString(
     'VITE_BRAND_ADDRESS',
     'Cra. Bolívar, Cisneros, Antioquia',

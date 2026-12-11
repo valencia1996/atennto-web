@@ -1442,8 +1442,10 @@ export function SuperadminDashboard({
     if (financialAnalytics.series.length === 0) return;
 
     const escapeCsv = (value: string | number) => {
-      const str = String(value);
-      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      const raw = String(value ?? '');
+      const neutralized = /^[=+\-@\t\r]|^\s+[=+\-@]/.test(raw) ? `'${raw}` : raw;
+      const str = neutralized.replace(/\r?\n/g, ' ');
+      if (/[",;\t\r\n]/.test(str)) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;

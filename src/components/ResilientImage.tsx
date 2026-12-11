@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
+import { sanitizeSafeMediaUrl } from '../utils/safeUrl';
 
 interface ResilientImageProps {
   src?: string | null;
@@ -14,7 +15,7 @@ export function ResilientImage({
   className = '',
   fallbackLabel = 'ATENNTO · Cisneros',
 }: ResilientImageProps) {
-  const normalizedSrc = typeof src === 'string' ? src.trim() : '';
+  const normalizedSrc = sanitizeSafeMediaUrl(src);
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {

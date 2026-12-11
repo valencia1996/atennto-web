@@ -16,6 +16,7 @@ import {
   type AdminAuditCategory,
   type AdminAuditLog,
 } from '../data/directory';
+import { escapeCsvCell } from '../utils/csvSafe';
 
 interface AuditLogsPanelProps {
   auditLogs: AdminAuditLog[];
@@ -84,14 +85,6 @@ export const AUDIT_FILTER_CATEGORIES: Array<{
   { id: 'edicion', label: 'Edición' },
   { id: 'transaccionesSospechosas', label: 'Alertas' },
 ];
-
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const str = String(value ?? '').replace(/\r?\n/g, ' ');
-  if (/[",;\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
 
 export function buildAuditLogsCsv(logs: AdminAuditLog[]): string {
   const sorted = [...logs].sort((a, b) => b.createdAtTs - a.createdAtTs);

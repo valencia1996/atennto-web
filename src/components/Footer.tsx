@@ -88,13 +88,15 @@ export function Footer() {
                   <span>{formatWhatsAppDisplay(BRAND_CONFIG.whatsapp)}</span>
                 </a>
               </li>
-              <li className="flex items-center gap-2.5">
-                <Globe
-                  className="w-4 h-4 text-sky-300 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>{BRAND_CONFIG.instagram}</span>
-              </li>
+              {BRAND_CONFIG.instagram && (
+                <li className="flex items-center gap-2.5">
+                  <Globe
+                    className="w-4 h-4 text-sky-300 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{BRAND_CONFIG.instagram}</span>
+                </li>
+              )}
               <li>
                 <a
                   href={`mailto:${BRAND_CONFIG.email}`}

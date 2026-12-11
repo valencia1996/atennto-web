@@ -219,7 +219,7 @@ export function AdminLoginView({
                   required
                   value={setupPhone}
                   onChange={(e) => setSetupPhone(e.target.value)}
-                  placeholder="322 201 4658"
+                  placeholder="314 732 1152"
                   autoComplete="tel"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono focus:outline-none focus:border-[#6B1724]"
                 />

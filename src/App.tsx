@@ -6277,6 +6277,28 @@ export default function App() {
       createdTx,
       ...prev.filter((tx) => tx.id !== createdTx.id),
     ]);
+    if (typeof res.planValidUntil === 'number' && Number.isFinite(res.planValidUntil)) {
+      const nextValidUntil = res.planValidUntil;
+      const nextPlan =
+        res.plan === 'parcero' ||
+        res.plan === 'socio' ||
+        res.plan === 'padrino' ||
+        res.plan === 'vecino'
+          ? res.plan
+          : null;
+      setBusinesses((prev) =>
+        prev.map((b) =>
+          b.id === businessId
+            ? {
+                ...b,
+                ...(nextPlan ? { plan: nextPlan } : {}),
+                planSinAsignar: false,
+                planValidUntil: nextValidUntil,
+              }
+            : b,
+        ),
+      );
+    }
     return { ok: true };
   };
 
@@ -7873,7 +7895,7 @@ export default function App() {
                     id: 'demo-preview-admin',
                     nombre: 'Demo Torre de Control',
                     email: demoMasterEmail,
-                    telefono: '573222014658',
+                    telefono: '573147321152',
                     displayName: 'Modo Demo · Torre de Control',
                   });
                 }

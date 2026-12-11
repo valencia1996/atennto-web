@@ -1735,17 +1735,22 @@ export async function apiCreateMerchantWalletTransaction(
   payload: {
     type: 'bank_payout' | 'membership_offset';
     amountCop?: number;
+    targetPlan?: 'parcero' | 'socio' | 'padrino';
   },
 ): Promise<{
   ok: boolean;
   transaction?: ServerMerchantWalletTransaction;
   availableBalanceCop?: number;
+  plan?: string;
+  planValidUntil?: number;
   error?: string;
 }> {
   const res = await apiRequest<{
     ok: boolean;
     transaction?: ServerMerchantWalletTransaction;
     availableBalanceCop?: number;
+    plan?: string;
+    planValidUntil?: number;
     error?: string;
   }>(`/api/merchants/${encodeURIComponent(businessId)}/wallet-transactions`, {
     method: 'POST',
@@ -1755,6 +1760,8 @@ export async function apiCreateMerchantWalletTransaction(
     ok: Boolean(res.ok && res.data?.ok),
     transaction: res.data?.transaction,
     availableBalanceCop: res.data?.availableBalanceCop,
+    plan: res.data?.plan,
+    planValidUntil: res.data?.planValidUntil,
     error: res.error || res.data?.error,
   };
 }
@@ -1852,12 +1859,16 @@ export async function apiChangeOwnPassword(payload: {
 }): Promise<{ ok: boolean; message?: string; error?: string }> {
   const res = await apiRequest<{
     ok: boolean;
+    token?: string;
     message?: string;
     error?: string;
   }>('/api/auth/change-password', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  if (res.ok && res.data?.ok && res.data.token) {
+    setApiAuthToken(res.data.token);
+  }
   return {
     ok: Boolean(res.ok && res.data?.ok),
     message: res.data?.message,

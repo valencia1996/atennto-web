@@ -33,6 +33,7 @@ import {
   type CourierGpsPoint,
   type CourierRecord,
 } from '../data/directory';
+import { escapeCsvCell } from '../utils/csvSafe';
 import {
   CISNEROS_NORDESTE_BOUNDS,
   ESRI_SATELLITE_URL,
@@ -127,14 +128,6 @@ function formatGpsDateShort(ts: number): string {
     day: '2-digit',
     month: 'short',
   });
-}
-
-function escapeCsvCell(value: string | number | undefined): string {
-  const str = value === undefined || value === null ? '' : String(value);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 function RouteHistoryCameraController({

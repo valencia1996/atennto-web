@@ -390,10 +390,10 @@ export function formatShortPlanDate(ts?: number): string {
 
 function csvSafeCell(value: unknown): string {
   let str = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^[=+\-@\t\r]|^\s+[=+\-@]/.test(str)) {
     str = `'${str}`;
   }
-  return `"${str.replace(/"/g, '""')}"`;
+  return `"${str.replace(/\r?\n/g, ' ').replace(/"/g, '""')}"`;
 }
 
 export function exportWompiTransactionsCsv(

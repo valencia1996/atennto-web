@@ -521,7 +521,10 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               setVerifyingWompiRef(ref);
               void apiFetchMerchants();
               void apiFetchAppointments();
-              const pendingRecord = buildAppointmentDraft(false, ref);
+              const pendingRecord = {
+                ...buildAppointmentDraft(false, ref),
+                ...(intentRes.appointmentId ? { id: intentRes.appointmentId } : {}),
+              };
               finalizeAppointment(pendingRecord);
             } else {
               setVerifyingWompiRef(null);
