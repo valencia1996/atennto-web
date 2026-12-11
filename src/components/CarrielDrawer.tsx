@@ -737,6 +737,18 @@ export function CarrielDrawer({
 
       if (paymentMethod === 'pasarela_wompi' && onLaunchWompiPayment) {
         const reference = serverOrder.reference;
+        try {
+          window.sessionStorage.setItem(
+            'atennto_pending_wompi_ref_v1',
+            JSON.stringify({
+              reference,
+              flow: 'carriel',
+              createdAt: Date.now(),
+            }),
+          );
+        } catch {
+          // Ignore storage restrictions
+        }
         const storeNames = Array.from(
           new Set(
             summary.activePockets.flatMap((b) =>

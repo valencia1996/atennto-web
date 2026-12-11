@@ -485,6 +485,7 @@ function readFileAsDataUrl(
   onSuccess: (dataUrl: string) => void,
 ): void {
   const fallbackRead = () => {
+    if (file.size > 1024 * 1024) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {

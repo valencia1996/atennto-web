@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import imgFondaCafe from '../assets/images/biz_fonda_cafe_1794939495246.jpg';
 import imgHeroRailroad from '../assets/images/hero_cisneros_railroad_1794938401763.jpg';
 import imgCharcosNus from '../assets/images/biz_charcos_nus_1794939496720.jpg';
@@ -1846,6 +1846,7 @@ export function CocoAdvisorTabPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastMood, setLastMood] = useState<CocoMood>('amable');
+  const inFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
     setMessages([createWelcome()]);
@@ -1863,8 +1864,9 @@ export function CocoAdvisorTabPanel({
 
   const sendAdvisorMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || inFlightRef.current) return;
 
+    inFlightRef.current = true;
     setError(null);
     const historyPayload = messages
       .filter((m) => m.id !== 'advisor-welcome')
@@ -1948,6 +1950,7 @@ export function CocoAdvisorTabPanel({
         err instanceof Error ? err.message : 'Error consultando a Cocoliso Asesor.',
       );
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };

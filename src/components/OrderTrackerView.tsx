@@ -102,6 +102,9 @@ export function OrderTrackerView({
 
   const effectiveBatchOrders =
     batchOrders.length > 0 ? batchOrders : [order];
+  const activeBatchOrders = effectiveBatchOrders.filter(
+    (o) => o.status !== 'Cancelado',
+  );
   const effectiveBusinesses =
     allBusinesses.length > 0 ? allBusinesses : [business];
 
@@ -110,7 +113,27 @@ export function OrderTrackerView({
   const existingRating = ratings.find((r) => r.orderId === order.id);
   const attentionStats = getBusinessAttentionStats(business.id, ratings);
   const packageTierConfig = getPackageTierConfig(order.packageTier);
-  const breakdown = getOrderBreakdown(order);
+  const singleBreakdown = getOrderBreakdown(order);
+  const breakdown =
+    effectiveBatchOrders.length > 1
+      ? activeBatchOrders.reduce(
+          (acc, ord) => {
+            const b = getOrderBreakdown(ord);
+            return {
+              productsSubtotal: acc.productsSubtotal + b.productsSubtotal,
+              deliveryFee: acc.deliveryFee + b.deliveryFee,
+              connectionFee: acc.connectionFee + b.connectionFee,
+              totalDoorAmount: acc.totalDoorAmount + b.totalDoorAmount,
+            };
+          },
+          {
+            productsSubtotal: 0,
+            deliveryFee: 0,
+            connectionFee: 0,
+            totalDoorAmount: 0,
+          },
+        )
+      : singleBreakdown;
 
   // Al marcar "Entregado y Pagado" (por cliente o mandadero), enfocar automáticamente los 5 Sellos de COCO
   useEffect(() => {
@@ -615,8 +638,16 @@ export function OrderTrackerView({
                         <span className="truncate">{bStore.nombre}</span>
                       </h3>
                     </div>
-                    <span className="font-mono text-xs font-bold text-[#1B4332] tabular-nums shrink-0">
-                      {formatCop(bBreak.productsSubtotal)}
+                    <span
+                      className={`font-mono text-xs font-bold tabular-nums shrink-0 ${
+                        bOrd.status === 'Cancelado'
+                          ? 'text-rose-700 line-through'
+                          : 'text-[#1B4332]'
+                      }`}
+                    >
+                      {bOrd.status === 'Cancelado'
+                        ? 'Cancelado'
+                        : formatCop(bBreak.productsSubtotal)}
                     </span>
                   </div>
 

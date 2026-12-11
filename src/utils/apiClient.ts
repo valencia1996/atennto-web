@@ -79,33 +79,52 @@ export async function parseSafeJsonResponse<T>(
 
 async function apiRequest<T>(
   url: string,
-  options: RequestInit = {},
+  options: RequestInit & { timeoutMs?: number } = {},
 ): Promise<SafeJsonResult<T>> {
-  const headers = new Headers(options.headers || {});
+  const { timeoutMs, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
   headers.set('Accept', 'application/json');
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (options.body && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (memoryAuthToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${memoryAuthToken}`);
   }
 
+  const controller =
+    typeof timeoutMs === 'number' && timeoutMs > 0 && !fetchOptions.signal
+      ? new AbortController()
+      : null;
+  let timerId: number | undefined;
+  if (controller && typeof window !== 'undefined') {
+    timerId = window.setTimeout(() => controller.abort(), timeoutMs);
+  }
+
   try {
     const response = await fetch(url, {
-      ...options,
+      ...fetchOptions,
       headers,
       credentials: 'include',
+      ...(controller ? { signal: controller.signal } : {}),
     });
     return await parseSafeJsonResponse<T>(response);
-  } catch {
+  } catch (err) {
+    const isTimeout =
+      Boolean(controller?.signal.aborted) ||
+      (err instanceof DOMException && err.name === 'AbortError');
     return {
       ok: false,
       status: 0,
       data: null,
-      error:
-        'No fue posible conectar con el servidor de ATENNTO. Revisa tu conexión o intenta de nuevo.',
+      error: isTimeout
+        ? 'La señal está lenta y la solicitud tardó demasiado. Intenta de nuevo en unos segundos.'
+        : 'No fue posible conectar con el servidor de ATENNTO. Revisa tu conexión o intenta de nuevo.',
     };
+  } finally {
+    if (timerId !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timerId);
+    }
   }
 }
 
@@ -421,6 +440,7 @@ export async function apiAskCoco(
   }>('/api/coco', {
     method: 'POST',
     body: JSON.stringify({ message, history }),
+    timeoutMs: 25_000,
   });
 
   if (!res.ok || !res.data || typeof res.data.reply !== 'string' || !res.data.reply.trim()) {
@@ -451,6 +471,7 @@ export async function apiAskCocoAdvisor(payload: {
   }>('/api/coco/advisor', {
     method: 'POST',
     body: JSON.stringify(payload),
+    timeoutMs: 25_000,
   });
 
   if (!res.ok || !res.data || typeof res.data.reply !== 'string' || !res.data.reply.trim()) {
@@ -595,6 +616,7 @@ export async function apiConfirmOrderDelivery(
   }>(`/api/orders/${encodeURIComponent(reference)}/confirm-delivery`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    timeoutMs: 15_000,
   });
   return {
     ok: Boolean(res.ok && res.data?.ok),
@@ -1881,14 +1903,19 @@ export async function apiReconcileWompiPayment(payload: {
   transactionId?: string;
 }): Promise<{
   ok: boolean;
+  reference?: string;
+  transactionId?: string | null;
   wompiStatus?: string;
   status?: string;
   payment_status?: string;
   reconciledViaApi?: boolean;
+  networkError?: boolean;
   error?: string;
 }> {
   const res = await apiRequest<{
     ok: boolean;
+    reference?: string;
+    transactionId?: string | null;
     wompiStatus?: string;
     status?: string;
     payment_status?: string;
@@ -1897,13 +1924,17 @@ export async function apiReconcileWompiPayment(payload: {
   }>('/api/wompi/reconcile', {
     method: 'POST',
     body: JSON.stringify(payload),
+    timeoutMs: 12_000,
   });
   return {
     ok: Boolean(res.ok && res.data?.ok),
+    reference: res.data?.reference,
+    transactionId: res.data?.transactionId,
     wompiStatus: res.data?.wompiStatus,
     status: res.data?.status,
     payment_status: res.data?.payment_status,
     reconciledViaApi: res.data?.reconciledViaApi,
+    networkError: res.status === 0,
     error: res.error || res.data?.error,
   };
 }

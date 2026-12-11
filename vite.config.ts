@@ -58,6 +58,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**', '**/Gemini_Generated_Image_*.png'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,

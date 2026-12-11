@@ -494,15 +494,25 @@ function resolveCanonicalZone(rawZone) {
   return byLabel || CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
 }
 
+const GPS_ZONE_BORDER_TOLERANCE_KM = 0.45;
+const ZONE_MAX_RADIUS_KM = {
+  'urbano-cisneros': 2.0,
+  'vereda-el-limon': 4.5,
+  'vereda-sabaletas': 7.0,
+  'vereda-la-quiebra': 10.5,
+  'vereda-el-silencio': 10.5,
+  'veredas-aledanas': 35.0,
+};
+
 function isCoordsInsideCisnerosCoverage(coords) {
   if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
     return false;
   }
   return (
-    coords.lat >= 6.2 &&
-    coords.lat <= 6.9 &&
-    coords.lng >= -75.5 &&
-    coords.lng <= -74.7
+    coords.lat >= 6.15 &&
+    coords.lat <= 6.95 &&
+    coords.lng >= -75.55 &&
+    coords.lng <= -74.65
   );
 }
 
@@ -511,11 +521,45 @@ function inferAuthoritativeZoneFromCoordinatesServer(deliveryCoords) {
     return null;
   }
   const distFromCenterKm = haversineKm(CISNEROS_CENTER_COORDS, deliveryCoords);
-  if (distFromCenterKm <= 1.8) return CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
-  if (distFromCenterKm <= 4.0) return CANONICAL_CISNEROS_ZONES['vereda-el-limon'];
-  if (distFromCenterKm <= 6.5) return CANONICAL_CISNEROS_ZONES['vereda-sabaletas'];
-  if (distFromCenterKm <= 10.0) return CANONICAL_CISNEROS_ZONES['vereda-la-quiebra'];
+  if (distFromCenterKm <= 2.0 + GPS_ZONE_BORDER_TOLERANCE_KM) {
+    return CANONICAL_CISNEROS_ZONES['urbano-cisneros'];
+  }
+  if (distFromCenterKm <= 4.5 + GPS_ZONE_BORDER_TOLERANCE_KM) {
+    return CANONICAL_CISNEROS_ZONES['vereda-el-limon'];
+  }
+  if (distFromCenterKm <= 7.0 + GPS_ZONE_BORDER_TOLERANCE_KM) {
+    return CANONICAL_CISNEROS_ZONES['vereda-sabaletas'];
+  }
+  if (distFromCenterKm <= 10.5 + GPS_ZONE_BORDER_TOLERANCE_KM) {
+    return CANONICAL_CISNEROS_ZONES['vereda-la-quiebra'];
+  }
   return CANONICAL_CISNEROS_ZONES['veredas-aledanas'];
+}
+
+function resolveAuthoritativeZoneForClientSelection(
+  clientZone,
+  deliveryCoords,
+  addressInferredZone,
+) {
+  let effectiveZone = clientZone;
+
+  if (addressInferredZone && addressInferredZone.fee > effectiveZone.fee) {
+    effectiveZone = addressInferredZone;
+  }
+
+  if (deliveryCoords && isCoordsInsideCisnerosCoverage(deliveryCoords)) {
+    const distFromCenterKm = haversineKm(CISNEROS_CENTER_COORDS, deliveryCoords);
+    const allowedRadius =
+      (ZONE_MAX_RADIUS_KM[effectiveZone.id] ?? 2.0) + GPS_ZONE_BORDER_TOLERANCE_KM;
+    if (distFromCenterKm > allowedRadius) {
+      const pinZone = inferAuthoritativeZoneFromCoordinatesServer(deliveryCoords);
+      if (pinZone && pinZone.fee > effectiveZone.fee) {
+        effectiveZone = pinZone;
+      }
+    }
+  }
+
+  return effectiveZone;
 }
 
 function inferAuthoritativeZoneFromAddressServer(addressText) {
@@ -6364,19 +6408,10 @@ export function createAtenntoApp() {
         })
       : 0;
 
-    const pinInferredZone = hasValidDeliveryCoords
-      ? inferAuthoritativeZoneFromCoordinatesServer({
-          lat: safeDeliveryLat,
-          lng: safeDeliveryLng,
-        })
+    const validDeliveryCoords = hasValidDeliveryCoords
+      ? { lat: safeDeliveryLat, lng: safeDeliveryLng }
       : null;
     const addressInferredZone = inferAuthoritativeZoneFromAddressServer(customerAddress);
-    const authoritativeMinZone =
-      pinInferredZone && addressInferredZone
-        ? pinInferredZone.fee >= addressInferredZone.fee
-          ? pinInferredZone
-          : addressInferredZone
-        : pinInferredZone || addressInferredZone;
 
     const rawZonesList =
       Array.isArray(body.zones) && body.zones.length > 0
@@ -6386,11 +6421,12 @@ export function createAtenntoApp() {
     const uniqueZonesMap = new Map();
     for (const z of rawZonesList.slice(0, 6)) {
       const clientZone = resolveCanonicalZone(typeof z === 'string' ? z : '');
-      // Si el pin real o la vereda real exigen una tarifa mayor que la enviada por el cliente, prevalece el servidor
-      const effectiveZone =
-        authoritativeMinZone && authoritativeMinZone.fee > clientZone.fee
-          ? authoritativeMinZone
-          : clientZone;
+      // Recalcula la zona con tolerancia de ±450 m en bordes de vereda por precisión GPS móvil
+      const effectiveZone = resolveAuthoritativeZoneForClientSelection(
+        clientZone,
+        validDeliveryCoords,
+        addressInferredZone,
+      );
       if (!uniqueZonesMap.has(effectiveZone.id)) {
         uniqueZonesMap.set(effectiveZone.id, effectiveZone);
       }
@@ -6869,17 +6905,32 @@ export function createAtenntoApp() {
         ).run(nextStatus, nowIso, order.id, ...ownerTargetBizIds);
 
         const refreshedSplits = db
-          .prepare('SELECT status FROM order_merchant_splits WHERE order_id = ?')
+          .prepare('SELECT status, subtotal FROM order_merchant_splits WHERE order_id = ?')
           .all(order.id);
+        const activeSplits = refreshedSplits.filter(
+          (s) => String(s.status) !== 'cancelado',
+        );
         const allCancelled =
-          refreshedSplits.length > 0 &&
-          refreshedSplits.every((s) => String(s.status) === 'cancelado');
+          refreshedSplits.length > 0 && activeSplits.length === 0;
         if (allCancelled) {
           db.prepare('UPDATE orders SET status = ? WHERE id = ? AND status != ?').run(
             'cancelado',
             order.id,
             'entregado',
           );
+        } else if (refreshedSplits.length > 0) {
+          // Recalcular subtotal y total activos en SQLite para que cliente y mandadero solo vean/cobren los ítems vigentes
+          const activeSubtotal = activeSplits.reduce(
+            (sum, s) => sum + Math.max(0, Math.round(Number(s.subtotal || 0))),
+            0,
+          );
+          const activeTotal =
+            activeSubtotal +
+            Math.max(0, Math.round(Number(order.delivery_fee || 0))) +
+            Math.max(0, Math.round(Number(order.service_fee || 0)));
+          db.prepare(
+            'UPDATE orders SET subtotal = ?, total = ? WHERE id = ? AND status NOT IN (\'entregado\', \'cancelado\')',
+          ).run(activeSubtotal, activeTotal, order.id);
         }
       } else {
         db.prepare(
@@ -6998,6 +7049,21 @@ export function createAtenntoApp() {
 
     let cashCollected = null;
     if (order.payment_method === 'efectivo') {
+      const orderSplitsForCash = db
+        .prepare('SELECT status, subtotal FROM order_merchant_splits WHERE order_id = ?')
+        .all(order.id);
+      const activeSplitsForCash = orderSplitsForCash.filter(
+        (s) => String(s.status) !== 'cancelado',
+      );
+      const expectedCashTotal =
+        orderSplitsForCash.length > 0 && activeSplitsForCash.length > 0
+          ? activeSplitsForCash.reduce(
+              (sum, s) => sum + Math.max(0, Math.round(Number(s.subtotal || 0))),
+              0,
+            ) +
+            Math.max(0, Math.round(Number(order.delivery_fee || 0))) +
+            Math.max(0, Math.round(Number(order.service_fee || 0)))
+          : Math.round(Number(order.total));
       const rawCash =
         req.body?.cash_collected !== undefined
           ? req.body.cash_collected
@@ -7008,11 +7074,11 @@ export function createAtenntoApp() {
         rawCash === null ||
         rawCash === '' ||
         !Number.isFinite(providedCash) ||
-        Math.round(providedCash) !== Math.round(Number(order.total))
+        Math.round(providedCash) !== expectedCashTotal
       ) {
         res.status(400).json({
           ok: false,
-          error: `Conciliación de efectivo requerida: debes confirmar el recaudo exacto de $${Math.round(Number(order.total)).toLocaleString('es-CO')} COP.`,
+          error: `Conciliación de efectivo requerida: debes confirmar el recaudo exacto de $${expectedCashTotal.toLocaleString('es-CO')} COP.`,
         });
         return;
       }
@@ -9620,8 +9686,9 @@ export function createAtenntoApp() {
     res.status(httpStatus).json(responsePayload);
   });
 
-  // Rescate servidor-a-servidor contra la API oficial de Wompi para destrabar pagos PENDING (PSE/Nequi)
-  app.post('/api/wompi/reconcile', requireAuth, async (req, res) => {
+  // Rescate servidor-a-servidor contra la API oficial de Wompi para destrabar pagos PENDING (PSE/Nequi) y retornos de redirección
+  app.post('/api/wompi/reconcile', orderRateLimiter, async (req, res) => {
+    const authUser = extractAuth(req);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
     const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim() : '';
@@ -9638,7 +9705,6 @@ export function createAtenntoApp() {
       return;
     }
 
-    const role = canonicalRole(req.user.role);
     const localOrder = reference
       ? db.prepare('SELECT * FROM orders WHERE reference = ? LIMIT 1').get(reference)
       : null;
@@ -9646,21 +9712,44 @@ export function createAtenntoApp() {
       ? db.prepare('SELECT * FROM payment_intents WHERE reference = ? LIMIT 1').get(reference)
       : null;
 
-    if (role !== 'superadmin') {
-      const ownsOrder =
-        localOrder &&
-        (localOrder.buyer_id === req.user.id ||
-          localOrder.business_id === req.user.merchant_id ||
-          localOrder.courier_id === req.user.id);
-      const ownsIntent =
-        localIntent &&
-        (localIntent.user_id === req.user.id ||
-          localIntent.entity_id === req.user.id ||
-          localIntent.entity_id === req.user.merchant_id);
-      if (!ownsOrder && !ownsIntent) {
-        res.status(403).json({
+    if (authUser) {
+      const role = canonicalRole(authUser.role);
+      if (role !== 'superadmin' && (localOrder || localIntent)) {
+        const ownedBizIds = role === 'owner' ? new Set(getOwnerBusinessIds(authUser)) : new Set();
+        const ownsOrderSplit =
+          localOrder &&
+          ownedBizIds.size > 0 &&
+          db
+            .prepare('SELECT business_id FROM order_merchant_splits WHERE order_id = ?')
+            .all(localOrder.id)
+            .some((s) => ownedBizIds.has(String(s.business_id)));
+        const ownsOrder =
+          localOrder &&
+          (localOrder.buyer_id === authUser.id ||
+            (localOrder.business_id && ownedBizIds.has(String(localOrder.business_id))) ||
+            ownsOrderSplit ||
+            localOrder.courier_id === authUser.id);
+        const ownsIntent =
+          localIntent &&
+          (localIntent.user_id === authUser.id ||
+            localIntent.entity_id === authUser.id ||
+            (localIntent.entity_id && ownedBizIds.has(String(localIntent.entity_id))));
+        const isGuestOwnedOrder = localOrder && !localOrder.buyer_id;
+        if (!ownsOrder && !ownsIntent && !isGuestOwnedOrder) {
+          res.status(403).json({
+            ok: false,
+            error: 'No tienes permisos para reconciliar esta referencia de pago.',
+          });
+          return;
+        }
+      }
+    } else {
+      // Retorno de redirección de Wompi (cliente invitado sin sesión): exigir transactionId oficial de Wompi o referencia válida de pedido/intención
+      const hasValidGuestReference = Boolean(localOrder || localIntent);
+      if (!transactionId && !hasValidGuestReference) {
+        res.status(401).json({
           ok: false,
-          error: 'No tienes permisos para reconciliar esta referencia de pago.',
+          error: 'Se requiere iniciar sesión o contar con el identificador de transacción de Wompi.',
         });
         return;
       }
@@ -9741,7 +9830,11 @@ export function createAtenntoApp() {
         },
       });
       res.status(httpStatus).json({
-        ...responsePayload,
+        ok: Boolean(responsePayload?.ok),
+        reference: String(tx.reference || reference || ''),
+        transactionId: tx.id || transactionId || null,
+        status: responsePayload?.status || null,
+        payment_status: responsePayload?.payment_status || null,
         reconciledViaApi: true,
         wompiStatus: String(tx.status || '').toUpperCase(),
       });

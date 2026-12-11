@@ -62,6 +62,7 @@ export function CocoAssistant({
   });
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const inFlightRef = useRef<boolean>(false);
 
   const activeMood: CocoMood = error
     ? 'confundido'
@@ -108,8 +109,9 @@ export function CocoAssistant({
 
   const sendMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || isLoading) return;
+    if (!trimmed || isLoading || inFlightRef.current) return;
 
+    inFlightRef.current = true;
     setError(null);
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
@@ -153,6 +155,7 @@ export function CocoAssistant({
           : 'Ocurrió un inconveniente al consultar a Cocoliso.';
       setError(msg);
     } finally {
+      inFlightRef.current = false;
       setIsLoading(false);
     }
   };
@@ -368,8 +371,9 @@ export function CocoAssistant({
                       <button
                         key={prompt}
                         type="button"
+                        disabled={isLoading}
                         onClick={() => void sendMessage(prompt)}
-                        className="text-left text-xs px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#1B4332] text-[#1D3557] transition-colors"
+                        className="text-left text-xs px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#1B4332] text-[#1D3557] transition-colors disabled:opacity-50"
                       >
                         {prompt}
                       </button>

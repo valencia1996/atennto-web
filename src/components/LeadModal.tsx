@@ -743,12 +743,28 @@ export function LeadModal({
         )}
 
         {error && (
-          <p
+          <div
             role="alert"
-            className="text-xs sm:text-sm font-semibold text-red-700 bg-red-50 border border-red-300 rounded-lg px-3.5 py-2.5"
+            className="text-xs sm:text-sm font-semibold text-red-700 bg-red-50 border border-red-300 rounded-lg px-3.5 py-2.5 space-y-2"
           >
-            {error}
-          </p>
+            <p>{error}</p>
+            {authTab === 'register' &&
+              selectedRole === 'buyer' &&
+              /ya existe|registrad/i.test(error) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginIdentifier((buyerPhone || buyerEmail).trim());
+                    setAuthTab('login');
+                    setError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D3557] underline hover:text-[#6B1724]"
+                >
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Iniciar sesión con este número</span>
+                </button>
+              )}
+          </div>
         )}
 
         {selectedRole === 'superadmin' ? (

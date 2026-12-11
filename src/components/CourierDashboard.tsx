@@ -314,14 +314,22 @@ export function CourierDashboard({
     TRANSPORT_MODES[3];
 
   const availableMandados = useMemo(
-    () => orders.filter((o) => !o.courierId && o.status !== 'Entregado'),
+    () =>
+      orders.filter(
+        (o) =>
+          !o.courierId &&
+          o.status !== 'Entregado' &&
+          o.status !== 'Cancelado',
+      ),
     [orders],
   );
   const myActiveMandados = useMemo(
     () =>
       orders.filter(
         (o) =>
-          o.courierId === courier.id && o.courierRouteStage !== 'Entregado',
+          o.courierId === courier.id &&
+          o.courierRouteStage !== 'Entregado' &&
+          o.status !== 'Cancelado',
       ),
     [orders, courier.id],
   );
@@ -329,7 +337,9 @@ export function CourierDashboard({
     () =>
       orders.filter(
         (o) =>
-          o.courierId === courier.id && o.courierRouteStage === 'Entregado',
+          o.courierId === courier.id &&
+          o.courierRouteStage === 'Entregado' &&
+          o.status !== 'Cancelado',
       ),
     [orders, courier.id],
   );
@@ -347,7 +357,7 @@ export function CourierDashboard({
   const batchStoreCountByCode = useMemo(() => {
     const map = new Map<string, Set<string>>();
     orders.forEach((o) => {
-      if (!o.carrielBatchCode) return;
+      if (!o.carrielBatchCode || o.status === 'Cancelado') return;
       const set = map.get(o.carrielBatchCode) ?? new Set<string>();
       set.add(o.businessId);
       map.set(o.carrielBatchCode, set);
@@ -356,6 +366,21 @@ export function CourierDashboard({
     map.forEach((set, code) => counts.set(code, set.size));
     return counts;
   }, [orders]);
+
+  const activeBatchDoorTotalByCode = useMemo(() => {
+    const totals = new Map<string, number>();
+    orders.forEach((o) => {
+      if (!o.carrielBatchCode || o.status === 'Cancelado') return;
+      const b = getOrderBreakdown(o);
+      totals.set(
+        o.carrielBatchCode,
+        (totals.get(o.carrielBatchCode) ?? 0) + b.totalDoorAmount,
+      );
+    });
+    return totals;
+  }, [orders]);
+
+  const confirmInFlightRef = useRef<Record<string, boolean>>({});
 
   // Filtro automático por capacidad del vehículo + escalonamiento de confianza por niveles
   const { eligibleMandados, blockedMandados } = useMemo(() => {
@@ -712,6 +737,9 @@ export function CourierDashboard({
     deliveryPin?: string,
     cashCollectedCop?: number,
   ) => {
+    if (confirmInFlightRef.current[orderId]) {
+      return;
+    }
     if (
       stage === 'Entregado' &&
       typeof navigator !== 'undefined' &&
@@ -721,6 +749,7 @@ export function CourierDashboard({
       return;
     }
 
+    confirmInFlightRef.current[orderId] = true;
     setSubmittingOrderIds((prev) => ({ ...prev, [orderId]: true }));
     try {
       const result = await onAdvanceRouteStage(
@@ -790,6 +819,7 @@ export function CourierDashboard({
         }));
       }
     } finally {
+      delete confirmInFlightRef.current[orderId];
       setSubmittingOrderIds((prev) => {
         const next = { ...prev };
         delete next[orderId];
@@ -1627,6 +1657,12 @@ export function CourierDashboard({
 
                         {(() => {
                           const breakdown = getOrderBreakdown(order);
+                          const activeDoorTotal =
+                            order.carrielBatchCode
+                              ? (activeBatchDoorTotalByCode.get(
+                                  order.carrielBatchCode,
+                                ) ?? breakdown.totalDoorAmount)
+                              : breakdown.totalDoorAmount;
                           const isCash = order.paymentMethod === 'contra_entrega';
                           return (
                             <div className="space-y-2.5 text-xs text-slate-700 bg-[#F8F9FA] rounded-xl p-3.5 border border-slate-200">
@@ -1663,7 +1699,7 @@ export function CourierDashboard({
                                       : '📲 Total a VERIFICAR en Nequi / Bancolombia:'}
                                   </span>
                                   <span className="font-mono text-base font-extrabold text-[#1B4332] tabular-nums">
-                                    {formatCop(breakdown.totalDoorAmount)}
+                                    {formatCop(activeDoorTotal)}
                                   </span>
                                 </div>
                                 <p className="text-[11px] font-mono text-slate-600 tabular-nums">
@@ -2056,7 +2092,13 @@ export function CourierDashboard({
                                             });
                                           }
                                         }}
-                                        placeholder={`Efectivo (${breakdown.totalDoorAmount})`}
+                                        placeholder={`Efectivo (${
+                                          order.carrielBatchCode
+                                            ? (activeBatchDoorTotalByCode.get(
+                                                order.carrielBatchCode,
+                                              ) ?? breakdown.totalDoorAmount)
+                                            : breakdown.totalDoorAmount
+                                        })`}
                                         className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white font-mono text-sm font-bold text-[#1B4332] tabular-nums disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1B4332]/25 focus:border-[#1B4332]"
                                       />
                                     </div>

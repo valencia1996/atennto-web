@@ -220,6 +220,7 @@ import {
   apiLoginUser,
   apiLogoutUser,
   apiPostCourierLocation,
+  apiReconcileWompiPayment,
   apiRegisterUser,
   apiSaveAdminAuditSettings,
   apiSaveAdminWompiConfig,
@@ -799,6 +800,10 @@ export default function App() {
                 },
               ];
 
+        const firstActiveSplitIdx = splits.findIndex(
+          (s) => String(s.status || srv.status) !== 'cancelado',
+        );
+
         splits.forEach((split, idx) => {
           const splitItems = Array.isArray(split.items) ? split.items : [];
           const totalQty = Math.max(
@@ -813,14 +818,27 @@ export default function App() {
                   : it.productName,
               )
               .join(' + ') || 'Pedido ATENNTO';
-          const splitFreight = idx === 0 ? Number(srv.delivery_fee || 0) : 0;
-          const splitConn = idx === 0 ? Number(srv.service_fee || 0) : 0;
-          const splitSubtotal = Number(split.subtotal || 0);
-          const splitTotal =
-            splits.length === 1
+          const splitStatus = split.status || srv.status;
+          const splitIsCancelled = splitStatus === 'cancelado' || isCancelled;
+          const splitIsDelivered = splitStatus === 'entregado' || isDelivered;
+          const receivesSharedFees =
+            firstActiveSplitIdx >= 0 ? idx === firstActiveSplitIdx : idx === 0;
+          const splitFreight =
+            !splitIsCancelled && receivesSharedFees
+              ? Number(srv.delivery_fee || 0)
+              : 0;
+          const splitConn =
+            !splitIsCancelled && receivesSharedFees
+              ? Number(srv.service_fee || 0)
+              : 0;
+          const splitSubtotal = splitIsCancelled
+            ? 0
+            : Number(split.subtotal || 0);
+          const splitTotal = splitIsCancelled
+            ? 0
+            : splits.length === 1
               ? Number(srv.total || splitSubtotal + splitFreight + splitConn)
               : splitSubtotal + splitFreight + splitConn;
-          const splitStatus = split.status || srv.status;
 
           mapped.push({
             id:
@@ -847,7 +865,7 @@ export default function App() {
             quantity: totalQty,
             unitAmount:
               splitItems[0]?.unitPrice ??
-              Math.round(splitSubtotal / Math.max(1, totalQty)),
+              Math.round(Number(split.subtotal || 0) / Math.max(1, totalQty)),
             productsSubtotal: splitSubtotal,
             deliveryFee: splitFreight,
             connectionFee: splitConn,
@@ -859,15 +877,15 @@ export default function App() {
             wompiTransactionId: srv.wompi_transaction_id || undefined,
             carrielBatchCode: splits.length > 1 ? srv.reference : undefined,
             status: mapStatus(splitStatus),
-            cancelledByAdmin: isCancelled,
-            escrowState: isCancelled
+            cancelledByAdmin: splitIsCancelled,
+            escrowState: splitIsCancelled
               ? 'reembolsado'
-              : isDelivered || isPaidOnline
+              : splitIsDelivered || isPaidOnline
                 ? 'liberado'
                 : 'retenido',
-            escrowFeeReleased: isDelivered || isPaidOnline,
-            paidOnDelivery: isDelivered || isPaidOnline,
-            customerConfirmed: isDelivered,
+            escrowFeeReleased: !splitIsCancelled && (splitIsDelivered || isPaidOnline),
+            paidOnDelivery: !splitIsCancelled && (splitIsDelivered || isPaidOnline),
+            customerConfirmed: !splitIsCancelled && splitIsDelivered,
             courierId: srv.courier_id || undefined,
             courierName: srv.courier_name || undefined,
             courierRouteStage: resolveRouteStage(srv.route_stage, splitStatus),
@@ -1491,6 +1509,38 @@ export default function App() {
       });
     }
   }, [currentView, userSession.rol, syncServerOperationalState]);
+
+  // Refresco inmediato de pedidos y citas al desbloquear el celular o volver a la pestaña en paneles de comercio y mandadero
+  useEffect(() => {
+    const isOperationalPanel =
+      currentView === 'panel' ||
+      currentView === 'mandadero' ||
+      currentView === 'superadmin_dashboard';
+    if (!isOperationalPanel || !hasValidUserSession(userSession)) return;
+
+    let lastWakeSyncTs = 0;
+    const triggerWakeSync = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastWakeSyncTs < 4_000) return;
+      lastWakeSyncTs = now;
+      void syncServerOperationalState({ authenticated: true });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerWakeSync();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', triggerWakeSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', triggerWakeSync);
+    };
+  }, [currentView, userSession, syncServerOperationalState]);
 
   // Persistencia local estrictamente limitada a sesión UI, vista activa y borrador temporal del Carriel.
   // Los datos maestros y operativos (órdenes, billeteras, dueños, mandaderos, citas y logs) residen en SQLite.
@@ -5457,11 +5507,13 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (hasValidUserSession(userSession)) {
       void syncServerOperationalState({ authenticated: true });
-      if (isWompiPendingVerification) {
-        window.setTimeout(() => {
-          void syncServerOperationalState({ authenticated: true });
-        }, 2500);
-      }
+    }
+    if (isWompiPendingVerification) {
+      void verifyWompiPaymentWithPolling({
+        reference: payload.wompiReference || payload.serverOrderReference,
+        transactionId: payload.wompiTransactionId,
+        clearCarrielOnConfirm: true,
+      });
     }
   };
 
@@ -5472,6 +5524,145 @@ export default function App() {
     },
     [],
   );
+
+  const verifyWompiPaymentWithPolling = useCallback(
+    async (params: {
+      reference?: string;
+      transactionId?: string;
+      clearCarrielOnConfirm?: boolean;
+    }) => {
+      const ref = (params.reference || '').trim();
+      const txId = (params.transactionId || '').trim();
+      if (!ref && !txId) return;
+
+      showWompiBanner(
+        'success',
+        `Verificando tu pago con Wompi${ref ? ` (${ref})` : ''}...`,
+      );
+
+      const delaysMs = [0, 2200, 2800, 3200, 3500];
+      let finalStatus = '';
+      let finalRef = ref;
+      let lastError = '';
+
+      for (let attempt = 0; attempt < delaysMs.length; attempt += 1) {
+        if (delaysMs[attempt] > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, delaysMs[attempt]));
+        }
+        const res = await apiReconcileWompiPayment({
+          ...(ref ? { reference: ref } : {}),
+          ...(txId ? { transactionId: txId } : {}),
+        });
+        if (res.reference) finalRef = res.reference;
+        const statusUpper = String(res.wompiStatus || '').toUpperCase();
+
+        if (res.ok && statusUpper === 'APPROVED') {
+          finalStatus = 'APPROVED';
+          if (params.clearCarrielOnConfirm) {
+            setCarriel((prev) => ({
+              bolsillos: prev.bolsillos.map((b) => ({ ...b, items: [] })),
+            }));
+          }
+          try {
+            window.sessionStorage.removeItem('atennto_pending_wompi_ref_v1');
+          } catch {
+            // Ignore storage errors
+          }
+          showWompiBanner(
+            'success',
+            `¡Pago confirmado por Wompi${finalRef ? ` (${finalRef})` : ''}! Tu pedido ya quedó aprobado y registrado.`,
+          );
+          if (hasValidUserSession(userSession)) {
+            void syncServerOperationalState({ authenticated: true });
+          }
+          return;
+        }
+
+        if (
+          statusUpper === 'DECLINED' ||
+          statusUpper === 'VOIDED' ||
+          statusUpper === 'ERROR'
+        ) {
+          finalStatus = statusUpper;
+          try {
+            window.sessionStorage.removeItem('atennto_pending_wompi_ref_v1');
+          } catch {
+            // Ignore storage errors
+          }
+          showWompiBanner(
+            'error',
+            `El pago en Wompi${finalRef ? ` (${finalRef})` : ''} no fue aprobado (${statusUpper}). Puedes reintentar o elegir pago contra entrega.`,
+          );
+          return;
+        }
+
+        if (statusUpper === 'PENDING') {
+          finalStatus = 'PENDING';
+          showWompiBanner(
+            'success',
+            `Verificando tu pago con Wompi${finalRef ? ` (${finalRef})` : ''}... Confirmación bancaria en curso.`,
+          );
+          continue;
+        }
+
+        if (res.error) {
+          lastError = res.error;
+        }
+      }
+
+      if (finalStatus === 'PENDING') {
+        showWompiBanner(
+          'success',
+          `Tu pago${finalRef ? ` (${finalRef})` : ''} sigue en validación bancaria de Wompi. Se actualizará automáticamente apenas el banco confirme.`,
+        );
+      } else if (lastError) {
+        showWompiBanner(
+          'error',
+          `No pudimos confirmar aún el estado del pago${finalRef ? ` (${finalRef})` : ''} por señal lenta. Antes de pagar de nuevo, revisa tu comprobante o Mis Pedidos.`,
+        );
+      }
+      if (hasValidUserSession(userSession)) {
+        void syncServerOperationalState({ authenticated: true });
+      }
+    },
+    [showWompiBanner, syncServerOperationalState, userSession],
+  );
+
+  // Detectar retorno directo desde redirección de Wompi (?id=<tx_id>) en móviles / PSE / Nequi
+  const wompiReturnHandledRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || wompiReturnHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const returnedTxId = (params.get('id') || '').trim();
+    if (!returnedTxId || !/^[A-Za-z0-9_-]{4,120}$/.test(returnedTxId)) return;
+
+    wompiReturnHandledRef.current = true;
+    let pendingRef = '';
+    let isCarrielFlow = true;
+    try {
+      const rawPending = window.sessionStorage.getItem('atennto_pending_wompi_ref_v1');
+      if (rawPending) {
+        const parsed = JSON.parse(rawPending) as { reference?: string; flow?: string };
+        pendingRef = typeof parsed.reference === 'string' ? parsed.reference.trim() : '';
+        isCarrielFlow = parsed.flow !== 'plan' && parsed.flow !== 'recarga';
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Limpiar ?id= y ?env= de la URL para evitar re-consultas al recargar con F5
+    params.delete('id');
+    params.delete('env');
+    const cleanQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState(window.history.state, '', cleanUrl);
+
+    void verifyWompiPaymentWithPolling({
+      reference: pendingRef || undefined,
+      transactionId: returnedTxId,
+      clearCarrielOnConfirm: isCarrielFlow,
+    });
+  }, [verifyWompiPaymentWithPolling]);
 
   const handleLaunchWompiPayment = useCallback(
     (request: WompiPaymentRequest) => {

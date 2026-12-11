@@ -17,40 +17,55 @@ export async function compressImageUnder500Kb(
   file: File,
 ): Promise<{ dataUrl: string; bytes: number; mimeType: string }> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('No se pudo leer el archivo de imagen.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('El archivo seleccionado no es una imagen válida.'));
-      img.onload = () => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('El archivo seleccionado no es una imagen válida.'));
+    };
+    img.onload = () => {
+      try {
         const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
+        let width = Math.max(1, Math.round(img.width * scale));
+        let height = Math.max(1, Math.round(img.height * scale));
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           reject(new Error('Canvas no disponible para compresión de imagen.'));
           return;
         }
-        ctx.drawImage(img, 0, 0, width, height);
+
+        const renderAt = (w: number, h: number, q: number) => {
+          canvas.width = w;
+          canvas.height = h;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const url = canvas.toDataURL('image/jpeg', q);
+          return { url, bytes: estimateDataUrlBytes(url) };
+        };
 
         let quality = 0.82;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        let bytes = estimateDataUrlBytes(dataUrl);
+        let current = renderAt(width, height, quality);
 
-        while (bytes > MAX_UPLOAD_BYTES && quality > 0.35) {
-          quality -= 0.1;
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          bytes = estimateDataUrlBytes(dataUrl);
+        while (current.bytes > MAX_UPLOAD_BYTES && quality > 0.42) {
+          quality = Math.max(0.4, Number((quality - 0.1).toFixed(2)));
+          current = renderAt(width, height, quality);
         }
 
-        resolve({ dataUrl, bytes, mimeType: 'image/jpeg' });
-      };
-      img.src = String(reader.result || '');
+        // Si una foto de cámara muy detallada aún supera 500 KB, reducir dimensiones progresivamente
+        while (current.bytes > MAX_UPLOAD_BYTES && Math.max(width, height) > 520) {
+          width = Math.max(320, Math.round(width * 0.78));
+          height = Math.max(320, Math.round(height * 0.78));
+          current = renderAt(width, height, Math.min(quality, 0.7));
+        }
+
+        resolve({ dataUrl: current.url, bytes: current.bytes, mimeType: 'image/jpeg' });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
     };
-    reader.readAsDataURL(file);
+    img.src = objectUrl;
   });
 }
 

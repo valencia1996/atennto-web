@@ -890,18 +890,25 @@ export function MerchantDashboard({
                     className="sr-only"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (!file) return;
                       try {
                         const compressed = await compressImageUnder500Kb(file);
                         setFoto(compressed.dataUrl);
                       } catch {
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          if (typeof reader.result === 'string') {
-                            setFoto(reader.result);
-                          }
-                        };
-                        reader.readAsDataURL(file);
+                        if (file.size <= 900 * 1024) {
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              setFoto(reader.result);
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        } else {
+                          setFichaError(
+                            'La foto seleccionada es demasiado pesada o incompatible. Prueba con una imagen JPG/PNG.',
+                          );
+                        }
                       }
                     }}
                   />
